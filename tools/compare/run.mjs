@@ -39,7 +39,14 @@ async function renderMathJaxSvg(c) {
         ? await MathJax.mathml2svgPromise(c.input, opts)
         : await MathJax.tex2svgPromise(c.input, opts);
     const adaptor = MathJax.startup.adaptor;
-    const svgHtml = adaptor.innerHTML(node);
+    // MathJax emits width/height in `ex` (assuming NewCM 1ex ≈ 0.431em).
+    // Convert `ex` to `px` at the exact same 24px em-size as Mathrax so
+    // the browser's sans-serif UI font x-height doesn't inflate MathJax's SVGs.
+    const exToPx = data.font_size * 0.431;
+    const svgHtml = adaptor.innerHTML(node).replace(
+      /(width|height)="([0-9.]+)ex"/g,
+      (_, attr, val) => `${attr}="${(parseFloat(val) * exToPx).toFixed(2)}px"`
+    );
     const hasError = svgHtml.includes('data-mjx-error') || svgHtml.includes('<merror');
     return {
       ok: svgHtml.includes('<svg') && !hasError,
@@ -117,24 +124,27 @@ const fontOptionsHtml = (data.fonts || [])
   )
   .join('');
 
+const cleanTitle = (t) => t.replace(/\s*\((LaTeX|MathML)\)\s*$/i, '');
+
 const comparisonRows = enrichedCases
   .map((c) => {
     const fontBlocks = Object.entries(c.renders)
       .map(
         ([fid, r]) => `<div class="font-variant" data-font="${escapeHtml(fid)}" style="${fid === defaultFontId ? '' : 'display:none'}">
           <div class="svg-wrap">${r.svg}</div>
-          <div class="metrics">w=${r.advance_width.toFixed(1)} · asc=${r.ascent.toFixed(1)} · desc=${r.descent.toFixed(1)}</div>
         </div>`
       )
       .join('');
     return `<tr>
       <td>
-        <div class="case-title">${escapeHtml(c.title)}</div>
+        <div class="case-title">${escapeHtml(cleanTitle(c.title))}</div>
         <div class="case-meta">
           <span class="tag">${escapeHtml(c.format.toUpperCase())}</span>
           <span class="tag">${escapeHtml(c.display)}</span>
           <code>${escapeHtml(c.id)}</code>
         </div>
+      </td>
+      <td>
         <pre class="code-box">${escapeHtml(c.input)}</pre>
       </td>
       <td class="render-cell">${fontBlocks}</td>
@@ -307,7 +317,8 @@ const html = `<!doctype html>
       <table>
         <thead>
           <tr>
-            <th>Case &amp; Input</th>
+            <th>Case</th>
+            <th>Input</th>
             <th>Mathrax (Rust / OpenType MATH)</th>
             <th>MathJax v${escapeHtml(mathjaxPkg.version)} (JS / SVG)</th>
             <th>KaTeX Probe</th>
