@@ -45,9 +45,9 @@ notes = "Distinguishes always-stacked limits from movablelimits (inline side vs 
 id = "mml.op_spacing"
 format = "mathml"
 category = "Operators & Delimiters"
-syntax = "<mo> form, lspace, rspace, largeop"
+syntax = "<mo> form, lspace, rspace, embellished operators, invisible ops"
 status = "supported"
-notes = "Infers prefix/infix/postfix form in <mrow>; explicit lspace/rspace override built-in dictionary."
+notes = "Skips space-like elements for form inference, applies embellished operator spacing once at core <mo> font size, and renders U+2061–U+2064 with zero ink."
 
 [[features]]
 id = "mml.fences"
@@ -125,9 +125,9 @@ notes = "Vertical stretchy delimiters (variants + assembly) and column-aligned m
 id = "tex.styles_space"
 format = "latex"
 category = "Style & Spacing"
-syntax = "\\text, \\mathrm, \\mathbf, \\mathbb, \\displaystyle, \\,, \\:, \\;, \\quad"
+syntax = "\\text, \\mathrm, \\mathbf, \\mathbb, \\displaystyle, \\!, \\,, \\:, \\;, \\quad"
 status = "supported"
-notes = "Maps \\mathbf/\\mathbb via Unicode Mathematical Alphanumeric Symbols."
+notes = "Maps \\mathbf/\\mathbb via Unicode Mathematical Alphanumeric Symbols; explicit spaces add to TeX atom glue."
 
 [[features]]
 id = "tex.macros"
@@ -137,11 +137,11 @@ syntax = "\\newcommand, \\def, TikZ, full TeX macro expansion"
 status = "out_of_scope"
 notes = "Mathrax targets a clean math-mode subset rather than a full TeX engine."
 
-# --- Representative Cases (drive both Rust tests and Visual Comparison) ---
+# --- Paired Visual Comparison Cases (LaTeX + MathML per group) ---
 
 [[cases]]
 id = "quadratic_latex"
-title = "Quadratic Formula (LaTeX)"
+title = "Quadratic Formula"
 format = "latex"
 display = "display"
 input = "\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"
@@ -151,7 +151,7 @@ expect_rects = 2
 
 [[cases]]
 id = "quadratic_mathml"
-title = "Quadratic Formula (MathML)"
+title = "Quadratic Formula"
 format = "mathml"
 display = "display"
 input = "<math display=\"block\"><mfrac><mrow><mo>&#x2212;</mo><mi>b</mi><mo>&#x00B1;</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>&#x2212;</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></math>"
@@ -161,7 +161,7 @@ expect_rects = 2
 
 [[cases]]
 id = "indexed_radical_latex"
-title = "Cube Root (LaTeX)"
+title = "Cube Root"
 format = "latex"
 display = "display"
 input = "\\sqrt[3]{x^2 + y^2}"
@@ -171,7 +171,7 @@ expect_rects = 1
 
 [[cases]]
 id = "indexed_radical_mathml"
-title = "Cube Root (MathML)"
+title = "Cube Root"
 format = "mathml"
 display = "display"
 input = "<math display=\"block\"><mroot><mrow><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><msup><mi>y</mi><mn>2</mn></msup></mrow><mn>3</mn></mroot></math>"
@@ -181,7 +181,7 @@ expect_rects = 1
 
 [[cases]]
 id = "sum_display_latex"
-title = "Display Sum with Limits (LaTeX)"
+title = "Display Sum with Limits"
 format = "latex"
 display = "display"
 input = "\\sum_{i=1}^{n} \\frac{1}{i^2} = \\frac{\\pi^2}{6}"
@@ -190,8 +190,18 @@ visual = true
 expect_rects = 2
 
 [[cases]]
+id = "sum_display_mathml"
+title = "Display Sum with Limits"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><munderover><mo>&#x2211;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mfrac><mn>1</mn><msup><mi>i</mi><mn>2</mn></msup></mfrac><mo>=</mo><mfrac><msup><mi>&#x03C0;</mi><mn>2</mn></msup><mn>6</mn></mfrac></math>"
+features = ["mml.underover", "mml.mfrac", "mml.scripts"]
+visual = true
+expect_rects = 2
+
+[[cases]]
 id = "sum_inline_latex"
-title = "Inline Sum with Side Limits (LaTeX)"
+title = "Inline Sum with Side Limits"
 format = "latex"
 display = "inline"
 input = "\\sum_{i=1}^{n} x_i"
@@ -200,18 +210,38 @@ visual = true
 expect_rects = 0
 
 [[cases]]
-id = "sum_display_mathml"
-title = "Display Sum with Limits (MathML)"
+id = "sum_inline_mathml"
+title = "Inline Sum with Side Limits"
+format = "mathml"
+display = "inline"
+input = "<math><munderover><mo>&#x2211;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><msub><mi>x</mi><mi>i</mi></msub></math>"
+features = ["mml.underover", "mml.scripts"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "integral_limits_latex"
+title = "Integral with Explicit Limits & Spaces"
+format = "latex"
+display = "display"
+input = "\\int\\limits_0^1 f(x)\\,dx + \\int\\!\\!\\int g"
+features = ["tex.scripts_limits", "tex.styles_space"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "integral_limits_mathml"
+title = "Integral with Explicit Limits & Spaces"
 format = "mathml"
 display = "display"
-input = "<math display=\"block\"><munderover><mo>&#x2211;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mfrac><mn>1</mn><msup><mi>i</mi><mn>2</mn></msup></mfrac></math>"
-features = ["mml.underover", "mml.mfrac", "mml.scripts"]
+input = "<math display=\"block\"><munderover><mo movablelimits=\"false\">&#x222B;</mo><mn>0</mn><mn>1</mn></munderover><mi>f</mi><mo>&#x2061;</mo><mrow><mo>(</mo><mi>x</mi><mo>)</mo></mrow><mspace width=\"0.167em\"/><mi>d</mi><mi>x</mi></math>"
+features = ["mml.underover", "mml.op_spacing", "mml.style_space"]
 visual = true
-expect_rects = 1
+expect_rects = 0
 
 [[cases]]
 id = "prefix_vs_infix_latex"
-title = "Prefix vs Infix Minus (LaTeX)"
+title = "Prefix vs Infix Minus"
 format = "latex"
 display = "inline"
 input = "-x + (a - b)"
@@ -220,18 +250,38 @@ visual = true
 expect_rects = 0
 
 [[cases]]
-id = "explicit_op_spacing_mathml"
-title = "Explicit Operator Spacing (MathML)"
+id = "prefix_vs_infix_mathml"
+title = "Prefix vs Infix Minus"
 format = "mathml"
 display = "inline"
-input = "<math><mi>a</mi><mo lspace=\"0.6em\" rspace=\"0.6em\">+</mo><mi>b</mi></math>"
-features = ["mml.op_spacing"]
+input = "<math><mo>&#x2212;</mo><mi>x</mi><mo>+</mo><mrow><mo>(</mo><mi>a</mi><mo>&#x2212;</mo><mi>b</mi><mo>)</mo></mrow></math>"
+features = ["mml.op_spacing", "mml.fences"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "explicit_spacing_latex"
+title = "Explicit & Embellished Operator Spacing"
+format = "latex"
+display = "inline"
+input = "a\\,=b + a{\\!\\!}b"
+features = ["tex.styles_space", "tex.basic"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "explicit_spacing_mathml"
+title = "Explicit & Embellished Operator Spacing"
+format = "mathml"
+display = "inline"
+input = "<math><mi>a</mi><mrow><mspace width=\"0em\"/><mo lspace=\"0.5em\" rspace=\"0.5em\">+</mo></mrow><mi>b</mi></math>"
+features = ["mml.op_spacing", "mml.style_space"]
 visual = true
 expect_rects = 0
 
 [[cases]]
 id = "tall_pmatrix_latex"
-title = "Tall Matrix with Assembled Parens (LaTeX)"
+title = "Tall Matrix with Assembled Parens"
 format = "latex"
 display = "display"
 input = "\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\\\ 5 & 6 \\\\ 7 & 8 \\end{pmatrix}"
@@ -240,8 +290,28 @@ visual = true
 expect_rects = 0
 
 [[cases]]
-id = "mtable_columnalign_mathml"
-title = "Column-Aligned Table (MathML)"
+id = "tall_pmatrix_mathml"
+title = "Tall Matrix with Assembled Parens"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mfenced open=\"(\" close=\")\"><mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr><mtr><mtd><mn>5</mn></mtd><mtd><mn>6</mn></mtd></mtr><mtr><mtd><mn>7</mn></mtd><mtd><mn>8</mn></mtd></mtr></mtable></mfenced></math>"
+features = ["mml.fences", "mml.mtable"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "column_align_latex"
+title = "Column-Aligned Table"
+format = "latex"
+display = "display"
+input = "\\begin{array}{rl} 1 & 1000 \\\\ 1000 & 1 \\end{array}"
+features = ["tex.delimiters"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "column_align_mathml"
+title = "Column-Aligned Table"
 format = "mathml"
 display = "display"
 input = "<math display=\"block\"><mtable columnalign=\"right left\"><mtr><mtd><mn>1</mn></mtd><mtd><mn>1000</mn></mtd></mtr><mtr><mtd><mn>1000</mn></mtd><mtd><mn>1</mn></mtd></mtr></mtable></math>"
@@ -250,18 +320,8 @@ visual = true
 expect_rects = 0
 
 [[cases]]
-id = "mfenced_custom_mathml"
-title = "Custom Fenced Delimiters (MathML)"
-format = "mathml"
-display = "display"
-input = "<math display=\"block\"><mfenced open=\"[\" close=\"]\" separators=\";\"><mfrac><mi>a</mi><mi>b</mi></mfrac><mi>c</mi></mfenced></math>"
-features = ["mml.fences", "mml.mfrac"]
-visual = true
-expect_rects = 1
-
-[[cases]]
-id = "styles_and_variants_latex"
-title = "Font Variants & Text (LaTeX)"
+id = "styles_variants_latex"
+title = "Font Variants & Text"
 format = "latex"
 display = "inline"
 input = "\\mathbb{R}^n \\to \\mathbf{v} + \\text{const}"
@@ -270,18 +330,38 @@ visual = true
 expect_rects = 0
 
 [[cases]]
-id = "styled_color_mathml"
-title = "Styled Color & Phantom (MathML)"
+id = "styles_variants_mathml"
+title = "Font Variants & Text"
 format = "mathml"
 display = "inline"
-input = "<math><mstyle mathcolor=\"#0b6bcb\"><mi>x</mi></mstyle><mo>+</mo><mphantom><mi>y</mi></mphantom><mi>z</mi></math>"
-features = ["mml.style_space"]
+input = "<math><msup><mi mathvariant=\"double-struck\">R</mi><mi>n</mi></msup><mo>&#x2192;</mo><mi mathvariant=\"bold\">v</mi><mo>+</mo><mtext>const</mtext></math>"
+features = ["mml.tokens", "mml.scripts", "mml.op_spacing"]
 visual = true
 expect_rects = 0
 
 [[cases]]
+id = "mfenced_custom_mathml"
+title = "Custom Fenced Delimiters"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mfenced open=\"[\" close=\"]\" separators=\";\"><mfrac><mi>a</mi><mi>b</mi></mfrac><mi>c</mi></mfenced></math>"
+features = ["mml.fences", "mml.mfrac"]
+visual = false
+expect_rects = 1
+
+[[cases]]
+id = "styled_color_mathml"
+title = "Styled Color & Phantom"
+format = "mathml"
+display = "inline"
+input = "<math><mstyle mathcolor=\"#0b6bcb\"><mi>x</mi></mstyle><mo>+</mo><mphantom><mi>y</mi></mphantom><mi>z</mi></math>"
+features = ["mml.style_space"]
+visual = false
+expect_rects = 0
+
+[[cases]]
 id = "unsupported_menclose_mathml"
-title = "Unsupported Element Diagnostic (MathML)"
+title = "Unsupported Element Diagnostic"
 format = "mathml"
 display = "inline"
 input = "<math><menclose notation=\"box\"><mi>x</mi></menclose></math>"

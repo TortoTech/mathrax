@@ -126,23 +126,36 @@ const fontOptionsHtml = (data.fonts || [])
 
 const cleanTitle = (t) => t.replace(/\s*\((LaTeX|MathML)\)\s*$/i, '');
 
-const comparisonRows = enrichedCases
-  .map((c) => {
-    const fontBlocks = Object.entries(c.renders)
-      .map(
-        ([fid, r]) => `<div class="font-variant" data-font="${escapeHtml(fid)}" style="${fid === defaultFontId ? '' : 'display:none'}">
+// Group cases by title while preserving order so each case merges its Case cell with rowspan.
+const groupedCases = [];
+const groupMap = new Map();
+for (const c of enrichedCases) {
+  const title = cleanTitle(c.title);
+  if (!groupMap.has(title)) {
+    const grp = { title, items: [] };
+    groupMap.set(title, grp);
+    groupedCases.push(grp);
+  }
+  groupMap.get(title).items.push(c);
+}
+
+const comparisonRows = groupedCases
+  .map((grp) =>
+    grp.items
+      .map((c, idx) => {
+        const fontBlocks = Object.entries(c.renders)
+          .map(
+            ([fid, r]) => `<div class="font-variant" data-font="${escapeHtml(fid)}" style="${fid === defaultFontId ? '' : 'display:none'}">
           <div class="svg-wrap">${r.svg}</div>
         </div>`
-      )
-      .join('');
-    return `<tr>
-      <td>
-        <div class="case-title">${escapeHtml(cleanTitle(c.title))}</div>
-        <div class="case-meta">
-          <span class="tag">${escapeHtml(c.format.toUpperCase())}</span>
-          <span class="tag">${escapeHtml(c.display)}</span>
-        </div>
-      </td>
+          )
+          .join('');
+        const caseCell =
+          idx === 0
+            ? `\n      <td rowspan="${grp.items.length}" class="case-name-cell"><div class="case-title">${escapeHtml(grp.title)}</div></td>`
+            : '';
+        return `<tr>${caseCell}
+      <td class="format-cell"><span class="tag">${escapeHtml(c.format.toUpperCase())}</span></td>
       <td>
         <pre class="code-box">${escapeHtml(c.input)}</pre>
       </td>
@@ -152,7 +165,9 @@ const comparisonRows = enrichedCases
       </td>
       <td class="katex-cell">${escapeHtml(c.katex.status)}</td>
     </tr>`;
-  })
+      })
+      .join('\n')
+  )
   .join('\n');
 
 const html = `<!doctype html>
@@ -309,6 +324,7 @@ const html = `<!doctype html>
         <thead>
           <tr>
             <th>Case</th>
+            <th>Format</th>
             <th>Input</th>
             <th>Mathrax (Rust / OpenType MATH)</th>
             <th>MathJax v${escapeHtml(mathjaxPkg.version)} (JS / SVG)</th>

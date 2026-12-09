@@ -14,7 +14,7 @@ This page summarizes how Mathrax compares against established third-party math r
 | **MathJax** | `v4.1.3` | Visual reference (MathML + LaTeX) | Default `mathjax-newcm` Node SVG (`fontCache: "none"`) |
 | **KaTeX** | `v0.19.1` | LaTeX feature probe | `renderToString` (`throwOnError: true`) |
 
-## Summary (14 Visual Cases)
+## Summary (20 Visual Cases)
 
 | Case | Format | Display | Mathrax (NewCM) | MathJax v4.1.3 | KaTeX v0.19.1 |
 |---|---|---|---|---|---|
@@ -23,12 +23,18 @@ This page summarizes how Mathrax compares against established third-party math r
 | `indexed_radical_latex` | latex | display | ✅ SVG (w=99.0) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
 | `indexed_radical_mathml` | mathml | display | ✅ SVG (w=99.0) | ✅ SVG | N/A (MathML input) |
 | `sum_display_latex` | latex | display | ✅ SVG (w=120.4) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `sum_display_mathml` | mathml | display | ✅ SVG (w=120.4) | ✅ SVG | N/A (MathML input) |
 | `sum_inline_latex` | latex | inline | ✅ SVG (w=78.8) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
-| `sum_display_mathml` | mathml | display | ✅ SVG (w=60.5) | ✅ SVG | N/A (MathML input) |
+| `sum_inline_mathml` | mathml | inline | ✅ SVG (w=78.8) | ✅ SVG | N/A (MathML input) |
+| `integral_limits_latex` | latex | display | ✅ SVG (w=191.1) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `integral_limits_mathml` | mathml | display | ✅ SVG (w=102.4) | ✅ SVG | N/A (MathML input) |
 | `prefix_vs_infix_latex` | latex | inline | ✅ SVG (w=132.7) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
-| `explicit_op_spacing_mathml` | mathml | inline | ✅ SVG (w=70.5) | ✅ SVG | N/A (MathML input) |
+| `prefix_vs_infix_mathml` | mathml | inline | ✅ SVG (w=132.7) | ✅ SVG | N/A (MathML input) |
+| `explicit_spacing_latex` | latex | inline | ✅ SVG (w=103.3) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `explicit_spacing_mathml` | mathml | inline | ✅ SVG (w=65.7) | ✅ SVG | N/A (MathML input) |
 | `tall_pmatrix_latex` | latex | display | ✅ SVG (w=85.2) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
-| `mtable_columnalign_mathml` | mathml | display | ✅ SVG (w=115.2) | ✅ SVG | N/A (MathML input) |
-| `mfenced_custom_mathml` | mathml | display | ✅ SVG (w=61.6) | ✅ SVG | N/A (MathML input) |
-| `styles_and_variants_latex` | latex | inline | ✅ SVG (w=164.8) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
-| `styled_color_mathml` | mathml | inline | ✅ SVG (w=66.0) | ✅ SVG | N/A (MathML input) |
+| `tall_pmatrix_mathml` | mathml | display | ✅ SVG (w=85.2) | ✅ SVG | N/A (MathML input) |
+| `column_align_latex` | latex | display | ✅ SVG (w=115.2) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `column_align_mathml` | mathml | display | ✅ SVG (w=115.2) | ✅ SVG | N/A (MathML input) |
+| `styles_variants_latex` | latex | inline | ✅ SVG (w=164.8) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `styles_variants_mathml` | mathml | inline | ✅ SVG (w=164.8) | ✅ SVG | N/A (MathML input) |
