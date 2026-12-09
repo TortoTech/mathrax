@@ -1,4 +1,4 @@
-# Mathrax LaTeX Support Matrix
+# MathRax LaTeX Support Matrix
 
 > Auto-generated from `tests/fixtures/compat.toml` via `cargo run --example gen_compat`. Do not edit manually.
 
@@ -10,4 +10,4 @@
 | Delimiters & Matrices | `tex.delimiters` | `\left...\right, \big–\Bigg, pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix, smallmatrix, cases, aligned, split, gather, \binom, \substack, array{lcr}` | ✅ Supported | `tall_pmatrix_latex`, `column_align_latex`, `cases_binom_latex` | Vertical stretchy delimiters (variants + assembly, including \left./\right. and \big–\Bigg l/r/m variants), piecewise cases, display-style aligned/split/gather equations, smallmatrix, binomials, substack, and column-aligned matrices. |
 | Accents & Stretchy Arrows | `tex.accents` | `\hat, \bar, \tilde, \vec, \dot, \overline, \underline, \widehat, \widetilde, \xrightarrow, \xleftarrow` | ✅ Supported | `accents_bars_latex`, `wide_accents_arrows_latex` | Fixed & wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar rules, and horizontal stretchy labeled arrows. |
 | Style & Spacing | `tex.styles_space` | `\text, \mathrm/\mathbf/\mathit/\boldsymbol/\mathbb/\mathcal/\mathfrak/\mathsf/\mathtt, \color/\textcolor, \phantom/\hphantom/\vphantom, \hspace, \!, \,, \:, \;, \quad, \qquad` | ✅ Supported | `integral_limits_latex`, `explicit_spacing_latex`, `styles_variants_latex` | Maps math alphabets via Unicode Mathematical Alphanumeric Symbols; supports fallback text fonts, color scoping that preserves TeX atom spacing, phantoms, and explicit horizontal spaces. |
-| Macros & Packages | `tex.macros` | `\newcommand, \def, TikZ, full TeX macro expansion` | ⚪ Out of Scope | — | Mathrax targets a clean math-mode subset rather than a full TeX engine. |
+| Macros & Packages | `tex.macros` | `\newcommand, \def, TikZ, full TeX macro expansion` | ⚪ Out of Scope | — | MathRax targets a clean math-mode subset rather than a full TeX engine. |

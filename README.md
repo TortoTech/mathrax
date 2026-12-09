@@ -1,11 +1,11 @@
-# Mathrax 📐
+# MathRax 📐
 
 **A Native Rust Mathematical Processing & OpenType `MATH` Typesetting Engine**
 
 [![Live Comparison](https://img.shields.io/badge/Live_Comparison-GitHub_Pages-0b6bcb?style=flat-square)](https://tortotech.github.io/mathrax/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-Mathrax is an open-source mathematical processing and typesetting library written in pure Rust. Inspired by the multi-format architecture of MathJax and native Rust engines like [RaTeX](https://github.com/erweixin/RaTeX), Mathrax owns its own Presentation IR, OpenType `MATH`-driven layout engine, and renderer-agnostic `DisplayList` output.
+MathRax is an open-source mathematical processing and typesetting library written in pure Rust. Inspired by the multi-format architecture of MathJax and native Rust engines like [RaTeX](https://github.com/erweixin/RaTeX), MathRax owns its own Presentation IR, OpenType `MATH`-driven layout engine, and renderer-agnostic `DisplayList` output.
 
 👉 **Live Visual Comparison & Support Matrix:** [https://tortotech.github.io/mathrax/](https://tortotech.github.io/mathrax/)
 
@@ -24,7 +24,7 @@ Mathrax is an open-source mathematical processing and typesetting library writte
 
 ## 🚀 Quick Start
 
-Mathrax supports both one-shot rendering and a two-stage `parse` → `layout` pipeline so host applications can cache parsed formulas and re-layout them at different sizes or fonts:
+MathRax supports both one-shot rendering and a two-stage `parse` → `layout` pipeline so host applications can cache parsed formulas and re-layout them at different sizes or fonts:
 
 ```rust
 use mathrax::{DisplayStyle, FontFace, MathInput, RenderOptions};
@@ -103,7 +103,7 @@ SVG / SVG Fragment         Custom Backends
 
 ## 📊 Compatibility & Visual Comparison
 
-Mathrax maintains a single manifest ([tests/fixtures/compat.toml](tests/fixtures/compat.toml)) that drives automated dual-font regression tests, support matrices, and side-by-side visual comparisons against **MathJax v4**:
+MathRax maintains a single manifest ([tests/fixtures/compat.toml](tests/fixtures/compat.toml)) that drives automated dual-font regression tests, support matrices, and side-by-side visual comparisons against **MathJax v4**:
 
 - 🌐 **Interactive Comparison & Support Site:** [https://tortotech.github.io/mathrax/](https://tortotech.github.io/mathrax/)
 - 📋 **MathML Support Matrix:** [docs/support-mathml.md](docs/support-mathml.md)

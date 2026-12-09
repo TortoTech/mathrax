@@ -183,7 +183,7 @@
       "category": "Macros & Packages",
       "syntax": "\\newcommand, \\def, TikZ, full TeX macro expansion",
       "status": "out_of_scope",
-      "notes": "Mathrax targets a clean math-mode subset rather than a full TeX engine."
+      "notes": "MathRax targets a clean math-mode subset rather than a full TeX engine."
     }
   ],
   "cases": [

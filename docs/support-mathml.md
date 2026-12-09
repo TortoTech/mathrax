@@ -1,4 +1,4 @@
-# Mathrax MathML Support Matrix
+# MathRax MathML Support Matrix
 
 > Auto-generated from `tests/fixtures/compat.toml` via `cargo run --example gen_compat`. Do not edit manually.
 

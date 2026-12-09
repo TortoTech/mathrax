@@ -1,4 +1,4 @@
-# Single source of truth for Mathrax compatibility claims, regression tests,
+# Single source of truth for MathRax compatibility claims, regression tests,
 # and visual comparison against third-party engines (MathJax v4, KaTeX).
 
 [[features]]
@@ -167,7 +167,7 @@ format = "latex"
 category = "Macros & Packages"
 syntax = "\\newcommand, \\def, TikZ, full TeX macro expansion"
 status = "out_of_scope"
-notes = "Mathrax targets a clean math-mode subset rather than a full TeX engine."
+notes = "MathRax targets a clean math-mode subset rather than a full TeX engine."
 
 # --- Paired Visual Comparison Cases (LaTeX + MathML per group) ---
 

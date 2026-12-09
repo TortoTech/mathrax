@@ -48,7 +48,7 @@ impl Diagnostic {
     }
 }
 
-/// Errors returned by Mathrax parsing, font loading, or layout.
+/// Errors returned by MathRax parsing, font loading, or layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     InvalidFont(String),

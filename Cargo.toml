@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "A native Rust mathematical processing and OpenType MATH typesetting engine"
 license = "MIT"
+readme = "README.md"
+homepage = "https://tortotech.github.io/mathrax/"
 repository = "https://github.com/TortoTech/mathrax"
+keywords = ["math", "mathml", "latex", "opentype", "svg"]
+categories = ["rendering", "text-processing", "graphics"]
+exclude = ["docs/", "tools/", "tests/fixtures/fonts/"]
 
 [features]
 default = ["mathml", "latex", "svg", "bundled-font"]

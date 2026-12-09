@@ -1,6 +1,6 @@
-# Mathrax Visual & Feature Comparison
+# MathRax Visual & Feature Comparison
 
-This page summarizes how Mathrax compares against established third-party math rendering engines on the shared manifest (`tests/fixtures/compat.toml`).
+This page summarizes how MathRax compares against established third-party math rendering engines on the shared manifest (`tests/fixtures/compat.toml`).
 
 - **Interactive GitHub Pages comparison site:** `docs/index.html`
 - **MathML Support Matrix:** [support-mathml.md](support-mathml.md)
@@ -10,12 +10,12 @@ This page summarizes how Mathrax compares against established third-party math r
 
 | Engine | Version | Role | Font / Output |
 |---|---|---|---|
-| **Mathrax** | `v0.1.0` | Subject under test | Default: `NewCMMath-Book.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
+| **MathRax** | `v0.1.0` | Subject under test | Default: `NewCMMath-Book.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
 | **MathJax** | `v4.1.3` | Visual reference (MathML + LaTeX) | Default `mathjax-newcm` Node SVG (`fontCache: "none"`) |
 
 ## Summary (28 Visual Cases)
 
-| Case | Format | Display | Mathrax (NewCM) | MathJax v4.1.3 |
+| Case | Format | Display | MathRax (NewCM) | MathJax v4.1.3 |
 |---|---|---|---|---|
 | `quadratic_latex` | latex | display | ✅ SVG (w=170.9) | ✅ SVG |
 | `quadratic_mathml` | mathml | display | ✅ SVG (w=170.9) | ✅ SVG |

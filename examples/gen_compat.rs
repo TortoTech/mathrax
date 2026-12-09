@@ -146,13 +146,13 @@ fn main() {
 
     let mml_md = render_markdown_matrix(
         "mathml",
-        "Mathrax MathML Support Matrix",
+        "MathRax MathML Support Matrix",
         &manifest.features,
         &manifest.cases,
     );
     let tex_md = render_markdown_matrix(
         "latex",
-        "Mathrax LaTeX Support Matrix",
+        "MathRax LaTeX Support Matrix",
         &manifest.features,
         &manifest.cases,
     );

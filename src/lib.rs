@@ -1,4 +1,4 @@
-//! Mathrax: A native Rust mathematical processing and OpenType `MATH` typesetting engine.
+//! MathRax: A native Rust mathematical processing and OpenType `MATH` typesetting engine.
 
 mod display;
 mod error;
@@ -21,7 +21,7 @@ pub use layout::{layout, layout_with_fallbacks, RenderOptions};
 #[cfg(feature = "svg")]
 pub use svg::{to_svg, to_svg_fragment, to_svg_fragment_with_fonts, to_svg_with_fonts};
 
-/// Mathematical markup input supported by Mathrax.
+/// Mathematical markup input supported by MathRax.
 #[cfg(any(feature = "mathml", feature = "latex"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MathInput<'a> {

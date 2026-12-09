@@ -40,7 +40,7 @@ async function renderMathJaxSvg(c) {
         : await MathJax.tex2svgPromise(c.input, opts);
     const adaptor = MathJax.startup.adaptor;
     // MathJax emits width/height in `ex` (assuming NewCM 1ex ≈ 0.431em).
-    // Convert `ex` to `px` at the exact same 24px em-size as Mathrax so
+    // Convert `ex` to `px` at the exact same 24px em-size as MathRax so
     // the browser's sans-serif UI font x-height doesn't inflate MathJax's SVGs.
     const exToPx = data.font_size * 0.431;
     const svgHtml = adaptor.innerHTML(node).replace(
@@ -174,7 +174,7 @@ const html = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Mathrax — Compatibility & Visual Comparison</title>
+  <title>MathRax — Compatibility & Visual Comparison</title>
   <style>
     :root {
       --bg: #ffffff;
@@ -298,7 +298,7 @@ const html = `<!doctype html>
 <body>
   <header>
     <div class="container">
-      <h1>Mathrax — Compatibility &amp; Visual Comparison</h1>
+      <h1>MathRax — Compatibility &amp; Visual Comparison</h1>
       <nav class="tabs">
         <button class="active" data-tab="visual">Visual Comparison (${enrichedCases.length})</button>
         <button data-tab="mathml">MathML Support Matrix</button>
@@ -312,7 +312,7 @@ const html = `<!doctype html>
     <section id="tab-visual" class="panel active">
       <div style="display:flex;justify-content:flex-end;align-items:center;margin-bottom:0.75rem;">
         <label style="font-size:0.88rem;font-weight:500;">
-          Mathrax Font:
+          MathRax Font:
           <select id="font-select" style="margin-left:0.35rem;padding:0.3rem 0.55rem;border:1px solid var(--border);border-radius:6px;background:#fff;font-size:0.85rem;">
             ${fontOptionsHtml}
           </select>
@@ -324,7 +324,7 @@ const html = `<!doctype html>
             <th>Case</th>
             <th>Format</th>
             <th>Input</th>
-            <th>Mathrax (Rust / OpenType MATH)</th>
+            <th>MathRax (Rust / OpenType MATH)</th>
             <th>MathJax v${escapeHtml(mathjaxPkg.version)} (JS / SVG)</th>
           </tr>
         </thead>
@@ -359,7 +359,7 @@ const html = `<!doctype html>
         </thead>
         <tbody>
           <tr>
-            <td><strong>Mathrax</strong></td>
+            <td><strong>MathRax</strong></td>
             <td>Native Rust (no JS/WebView)</td>
             <td>Presentation MathML, LaTeX subset</td>
             <td>OpenType <code>MATH</code> table (<code>ttf-parser</code>)</td>
@@ -436,9 +436,9 @@ const html = `<!doctype html>
 
 fs.writeFileSync(path.join(docsDir, 'index.html'), html, 'utf8');
 
-const comparisonMd = `# Mathrax Visual & Feature Comparison
+const comparisonMd = `# MathRax Visual & Feature Comparison
 
-This page summarizes how Mathrax compares against established third-party math rendering engines on the shared manifest (\`tests/fixtures/compat.toml\`).
+This page summarizes how MathRax compares against established third-party math rendering engines on the shared manifest (\`tests/fixtures/compat.toml\`).
 
 - **Interactive GitHub Pages comparison site:** \`docs/index.html\`
 - **MathML Support Matrix:** [support-mathml.md](support-mathml.md)
@@ -448,12 +448,12 @@ This page summarizes how Mathrax compares against established third-party math r
 
 | Engine | Version | Role | Font / Output |
 |---|---|---|---|
-| **Mathrax** | \`v${data.mathrax_version}\` | Subject under test | Default: \`NewCMMath-Book.otf\` (switchable to \`STIXTwoMath.otf\`) → \`DisplayList\` → SVG |
+| **MathRax** | \`v${data.mathrax_version}\` | Subject under test | Default: \`NewCMMath-Book.otf\` (switchable to \`STIXTwoMath.otf\`) → \`DisplayList\` → SVG |
 | **MathJax** | \`v${mathjaxPkg.version}\` | Visual reference (MathML + LaTeX) | Default \`mathjax-newcm\` Node SVG (\`fontCache: "none"\`) |
 
 ## Summary (${enrichedCases.length} Visual Cases)
 
-| Case | Format | Display | Mathrax (NewCM) | MathJax v${mathjaxPkg.version} |
+| Case | Format | Display | MathRax (NewCM) | MathJax v${mathjaxPkg.version} |
 |---|---|---|---|---|
 ${enrichedCases
   .map(

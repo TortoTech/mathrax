@@ -115,7 +115,7 @@ pub fn to_svg_with_fonts(display_list: &DisplayList, fonts: &[&FontFace<'_>]) ->
     svg
 }
 
-/// Render a `DisplayList` into an inner SVG fragment (no `<svg>` wrapper) in Mathrax's
+/// Render a `DisplayList` into an inner SVG fragment (no `<svg>` wrapper) in MathRax's
 /// baseline-oriented coordinate system (`y = 0` is baseline, top is `-ascent`, bottom is `+descent`).
 pub fn to_svg_fragment(display_list: &DisplayList, font: &FontFace<'_>) -> String {
     to_svg_fragment_with_fonts(display_list, &[font])
