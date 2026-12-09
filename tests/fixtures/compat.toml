@@ -69,17 +69,17 @@ notes = "Uses OpenType MATH topAccentAttachment, flac/dtls substitutions, overba
 id = "mml.mtable"
 format = "mathml"
 category = "Tables & Matrices"
-syntax = "<mtable columnalign>, <mtr>, <mtd>"
-status = "approximate"
-notes = "Column-level left/center/right alignment supported; per-cell columnalign, rowalign, and spanning cells are not yet implemented."
+syntax = "<mtable columnalign rowalign>, <mtr>, <mtd columnspan rowspan>"
+status = "supported"
+notes = "Supports table/row/cell columnalign and rowalign (top, bottom, center, baseline, axis), plus columnspan and rowspan (capped at 64, invalid spans fall back to 1, rowspan clamped to table height)."
 
 [[features]]
 id = "mml.style_space"
 format = "mathml"
 category = "Style & Spacing"
-syntax = "<mstyle>, <mspace width>, <mphantom>, <semantics>"
-status = "approximate"
-notes = "Supports displaystyle, mathvariant, mathcolor, horizontal mspace, mphantom, and semantics first child; arbitrary fontsize/scriptlevel deltas pending."
+syntax = "<mstyle>, <mspace width height depth>, <mphantom>, <semantics>"
+status = "supported"
+notes = "Supports displaystyle, mathvariant, mathcolor, mathsize/fontsize (unparseable/non-positive values fall back to inherited size; layout overflows emit a diagnostic), absolute/relative scriptlevel (clamped to 0..=16), 3D mspace (width/height/depth), mphantom, and semantics first child."
 
 [[features]]
 id = "mml.mpadded"

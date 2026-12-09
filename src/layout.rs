@@ -5,7 +5,8 @@ use crate::error::{Diagnostic, Error};
 use crate::font::FontFace;
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
-    MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, TexAtomClass,
+    MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, RowAlign, ScriptLevelChange,
+    TableCell, TexAtomClass,
 };
 use crate::unicode_math::map_math_variant;
 
@@ -53,18 +54,74 @@ impl LayoutContext {
     }
 
     fn with_script_level(&self, font: &FontFace<'_>, level: u8, cramped: bool) -> Self {
-        let clamped = level.min(2);
+        let new_level = level.min(16);
+        let old_scale = Self::scale_for_level(font, self.script_level);
+        let new_scale = Self::scale_for_level(font, new_level);
+        let ratio = if old_scale > 0.0 {
+            new_scale / old_scale
+        } else {
+            1.0
+        };
         Self {
             base_font_size: self.base_font_size,
-            font_size: self.base_font_size * Self::scale_for_level(font, clamped),
+            font_size: self.font_size * ratio,
             display_style: DisplayStyle::Inline,
-            script_level: clamped,
+            script_level: new_level,
             cramped,
             variant: self.variant,
             color: self.color.clone(),
             input_kind: self.input_kind,
             suppress_op_spacing: false,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_style(
+        &self,
+        font: &FontFace<'_>,
+        display_style: Option<DisplayStyle>,
+        variant: Option<MathVariant>,
+        color: Option<&str>,
+        font_size: Option<Length>,
+        script_level: Option<ScriptLevelChange>,
+        diags: Option<&mut Vec<Diagnostic>>,
+        span: Option<crate::error::Span>,
+    ) -> Self {
+        let mut next = Self {
+            display_style: display_style.unwrap_or(self.display_style),
+            variant: variant.or(self.variant),
+            color: color.map(str::to_string).or_else(|| self.color.clone()),
+            ..self.clone()
+        };
+        if let Some(sl) = script_level {
+            let new_level = match sl {
+                ScriptLevelChange::Absolute(v) => v.min(16),
+                ScriptLevelChange::Delta(d) => {
+                    (next.script_level as i16 + d as i16).clamp(0, 16) as u8
+                }
+            };
+            let old_scale = Self::scale_for_level(font, next.script_level);
+            let new_scale = Self::scale_for_level(font, new_level);
+            let ratio = if old_scale > 0.0 {
+                new_scale / old_scale
+            } else {
+                1.0
+            };
+            next.script_level = new_level;
+            next.font_size *= ratio;
+        }
+        if let Some(fs) = font_size {
+            let px = fs.to_px(next.font_size);
+            if px.is_finite() && px > 0.0 {
+                next.font_size = px;
+            } else if let Some(d) = diags {
+                d.push(Diagnostic::unsupported(
+                    "non-finite or non-positive <mstyle> mathsize/fontsize value",
+                    span,
+                ));
+            }
+        }
+        next
     }
 
     fn for_fraction_part(&self, font: &FontFace<'_>, is_denominator: bool) -> Self {
@@ -438,11 +495,29 @@ fn layout_node(
         Node::Table {
             rows,
             col_aligns,
+            row_col_aligns,
+            row_aligns,
             is_aligned,
             ..
-        } => layout_table(rows, col_aligns, *is_aligned, font, ctx, diags),
-        Node::Space { width_em, .. } => LayoutBox {
-            width: *width_em * ctx.font_size,
+        } => layout_table(
+            rows,
+            col_aligns,
+            row_col_aligns,
+            row_aligns,
+            *is_aligned,
+            font,
+            ctx,
+            diags,
+        ),
+        Node::Space {
+            width,
+            height,
+            depth,
+            ..
+        } => LayoutBox {
+            width: width.to_px(ctx.font_size),
+            ascent: height.to_px(ctx.font_size).max(0.0),
+            descent: depth.to_px(ctx.font_size).max(0.0),
             ..LayoutBox::empty()
         },
         Node::Phantom { content, .. } => {
@@ -460,14 +535,20 @@ fn layout_node(
             display_style,
             variant,
             color,
-            ..
+            font_size,
+            script_level,
+            span,
         } => {
-            let next = LayoutContext {
-                display_style: display_style.unwrap_or(ctx.display_style),
-                variant: variant.or(ctx.variant),
-                color: color.clone().or_else(|| ctx.color.clone()),
-                ..ctx.clone()
-            };
+            let next = ctx.with_style(
+                font,
+                *display_style,
+                *variant,
+                color.as_deref(),
+                *font_size,
+                *script_level,
+                Some(diags),
+                *span,
+            );
             layout_node(content, font, &next, diags)
         }
         Node::Accent {
@@ -748,14 +829,20 @@ fn embellished_operator_with_ctx<'a>(
             display_style,
             variant,
             color,
+            font_size,
+            script_level,
             ..
         } => {
-            let next = LayoutContext {
-                display_style: display_style.unwrap_or(ctx.display_style),
-                variant: variant.or(ctx.variant),
-                color: color.clone().or_else(|| ctx.color.clone()),
-                ..ctx.clone()
-            };
+            let next = ctx.with_style(
+                font,
+                *display_style,
+                *variant,
+                color.as_deref(),
+                *font_size,
+                *script_level,
+                None,
+                None,
+            );
             embellished_operator_with_ctx(content, font, &next)
         }
         Node::Row(children) => {
@@ -1789,9 +1876,50 @@ fn layout_stretchy_op(
     out
 }
 
+fn effective_font_size(node: &Node, font: &FontFace<'_>, ctx: &LayoutContext) -> f32 {
+    match node {
+        Node::Styled {
+            content,
+            display_style,
+            variant,
+            color,
+            font_size,
+            script_level,
+            ..
+        } => {
+            let next = ctx.with_style(
+                font,
+                *display_style,
+                *variant,
+                color.as_deref(),
+                *font_size,
+                *script_level,
+                None,
+                None,
+            );
+            effective_font_size(content, font, &next)
+        }
+        Node::Padded { content, .. } | Node::Phantom { content, .. } => {
+            effective_font_size(content, font, ctx)
+        }
+        Node::Row(children) => {
+            let mut non_space = children.iter().filter(|c| !is_space_like(c));
+            if let (Some(first), None) = (non_space.next(), non_space.next()) {
+                effective_font_size(first, font, ctx)
+            } else {
+                ctx.font_size
+            }
+        }
+        _ => ctx.font_size,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_table(
-    rows: &[Vec<Node>],
+    rows: &[Vec<TableCell>],
     col_aligns: &[ColumnAlign],
+    row_col_aligns: &[Vec<ColumnAlign>],
+    row_aligns: &[RowAlign],
     is_aligned: bool,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
@@ -1808,18 +1936,65 @@ fn layout_table(
         },
         ..ctx.clone()
     };
-    let num_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    let mut laid_rows: Vec<Vec<LayoutBox>> = Vec::with_capacity(rows.len());
-    let mut col_widths = vec![0.0_f32; num_cols];
-    let mut row_ascents = vec![0.0_f32; rows.len()];
-    let mut row_descents = vec![0.0_f32; rows.len()];
+
+    struct PlacedCell {
+        row: usize,
+        col: usize,
+        rowspan: usize,
+        colspan: usize,
+        col_align: Option<ColumnAlign>,
+        row_align: RowAlign,
+        cell_axis: f32,
+        box_: LayoutBox,
+    }
+
+    let num_rows = rows.len();
+    let row_axis = font.constants().axis_height * ctx.font_size;
+    let mut occupied: Vec<Vec<bool>> = vec![Vec::new(); num_rows];
+    let mut placed: Vec<PlacedCell> = Vec::new();
+    let mut num_cols = 0_usize;
 
     for (r_idx, row) in rows.iter().enumerate() {
-        let mut laid_cells = Vec::with_capacity(row.len());
-        for (c_idx, cell) in row.iter().enumerate() {
+        let mut c_idx = 0_usize;
+        for cell in row {
+            let eff_colspan = cell.colspan.max(1);
+            let eff_rowspan = cell.rowspan.max(1).min(num_rows - r_idx);
+
+            // Advance c_idx until the entire (eff_rowspan x eff_colspan) rectangle is free.
+            loop {
+                let mut conflict = false;
+                for r in r_idx..(r_idx + eff_rowspan) {
+                    for c in c_idx..(c_idx + eff_colspan) {
+                        if c < occupied[r].len() && occupied[r][c] {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    if conflict {
+                        break;
+                    }
+                }
+                if !conflict {
+                    break;
+                }
+                c_idx += 1;
+            }
+
+            let end_col = c_idx + eff_colspan;
+            num_cols = num_cols.max(end_col);
+
+            for occ_row in occupied.iter_mut().skip(r_idx).take(eff_rowspan) {
+                if occ_row.len() < end_col {
+                    occ_row.resize(end_col, false);
+                }
+                for slot in occ_row.iter_mut().skip(c_idx).take(eff_colspan) {
+                    *slot = true;
+                }
+            }
+
             let cb = if is_aligned && c_idx % 2 == 1 {
                 // Prepend an implicit empty Ord so `&=` and `&+` receive TeX relation/binary spacing.
-                let wrapped = match cell {
+                let wrapped = match &cell.content {
                     Node::Row(items) => {
                         let mut v = Vec::with_capacity(items.len() + 1);
                         v.push(Node::Row(Vec::new()));
@@ -1830,14 +2005,28 @@ fn layout_table(
                 };
                 layout_node(&wrapped, font, &cell_ctx, diags)
             } else {
-                layout_node(cell, font, &cell_ctx, diags)
+                layout_node(&cell.content, font, &cell_ctx, diags)
             };
-            col_widths[c_idx] = col_widths[c_idx].max(cb.width);
-            row_ascents[r_idx] = row_ascents[r_idx].max(cb.ascent.max(ctx.font_size * 0.7));
-            row_descents[r_idx] = row_descents[r_idx].max(cb.descent.max(ctx.font_size * 0.25));
-            laid_cells.push(cb);
+
+            let r_align = cell
+                .row_align
+                .or_else(|| row_aligns.get(r_idx).or_else(|| row_aligns.last()).copied())
+                .unwrap_or(RowAlign::Baseline);
+            let cell_axis =
+                font.constants().axis_height * effective_font_size(&cell.content, font, &cell_ctx);
+
+            placed.push(PlacedCell {
+                row: r_idx,
+                col: c_idx,
+                rowspan: eff_rowspan,
+                colspan: eff_colspan,
+                col_align: cell.col_align,
+                row_align: r_align,
+                cell_axis,
+                box_: cb,
+            });
+            c_idx = end_col;
         }
-        laid_rows.push(laid_cells);
     }
 
     let col_gap_after = |c_idx: usize| -> f32 {
@@ -1855,44 +2044,171 @@ fn layout_table(
         }
     };
     let row_gap = 0.35 * ctx.font_size;
-    let total_h: f32 = (0..rows.len())
-        .map(|i| row_ascents[i] + row_descents[i])
-        .sum::<f32>()
-        + row_gap * rows.len().saturating_sub(1) as f32;
-    let axis = font.constants().axis_height * ctx.font_size;
 
-    let mut out = LayoutBox::empty();
-    let mut cur_y = -(total_h * 0.5 + axis);
+    // Pass 1: single-column widths and single-row ascents/descents.
+    let mut col_widths = vec![0.0_f32; num_cols];
+    let mut row_ascents = vec![ctx.font_size * 0.7; num_rows];
+    let mut row_descents = vec![ctx.font_size * 0.25; num_rows];
 
-    for (r_idx, cells) in laid_rows.into_iter().enumerate() {
-        let baseline_y = cur_y + row_ascents[r_idx];
-        let mut cur_x = 0.0_f32;
-        for (c_idx, cb) in cells.into_iter().enumerate() {
-            let align = if is_aligned {
-                if c_idx % 2 == 0 {
-                    ColumnAlign::Right
-                } else {
-                    ColumnAlign::Left
-                }
-            } else {
-                col_aligns.get(c_idx).copied().unwrap_or(ColumnAlign::Center)
-            };
-            let cell_x = match align {
-                ColumnAlign::Left => cur_x,
-                ColumnAlign::Center => cur_x + (col_widths[c_idx] - cb.width) * 0.5,
-                ColumnAlign::Right => cur_x + (col_widths[c_idx] - cb.width),
-            };
-            out.push_box(cell_x, baseline_y, cb);
-            cur_x += col_widths[c_idx] + col_gap_after(c_idx);
+    for pc in &placed {
+        if pc.colspan == 1 {
+            col_widths[pc.col] = col_widths[pc.col].max(pc.box_.width);
         }
-        cur_y += row_ascents[r_idx] + row_descents[r_idx] + row_gap;
+        if pc.rowspan == 1 {
+            match pc.row_align {
+                RowAlign::Axis => {
+                    let eff_asc = (pc.box_.ascent - pc.cell_axis + row_axis).max(0.0);
+                    let eff_desc = (pc.box_.descent + pc.cell_axis - row_axis).max(0.0);
+                    row_ascents[pc.row] = row_ascents[pc.row].max(eff_asc);
+                    row_descents[pc.row] = row_descents[pc.row].max(eff_desc);
+                }
+                _ => {
+                    row_ascents[pc.row] = row_ascents[pc.row].max(pc.box_.ascent);
+                    row_descents[pc.row] = row_descents[pc.row].max(pc.box_.descent);
+                }
+            }
+        }
     }
 
-    let total_w: f32 = col_widths
-        .iter()
-        .enumerate()
-        .map(|(i, w)| w + col_gap_after(i))
-        .sum();
+    // Pass 2: distribute extra width/height for spanning cells.
+    for pc in &placed {
+        if pc.colspan > 1 {
+            let mut span_w = 0.0_f32;
+            for c in pc.col..(pc.col + pc.colspan) {
+                span_w += col_widths[c];
+                if c + 1 < pc.col + pc.colspan {
+                    span_w += col_gap_after(c);
+                }
+            }
+            if pc.box_.width > span_w {
+                let extra = (pc.box_.width - span_w) / pc.colspan as f32;
+                for w in col_widths.iter_mut().skip(pc.col).take(pc.colspan) {
+                    *w += extra;
+                }
+            }
+        }
+        if pc.rowspan > 1 {
+            match pc.row_align {
+                RowAlign::Baseline | RowAlign::Axis => {
+                    let (req_asc, req_desc) = if pc.row_align == RowAlign::Axis {
+                        (
+                            (pc.box_.ascent - pc.cell_axis + row_axis).max(0.0),
+                            (pc.box_.descent + pc.cell_axis - row_axis).max(0.0),
+                        )
+                    } else {
+                        (pc.box_.ascent, pc.box_.descent)
+                    };
+                    // Ensure top of cell does not intrude above row `pc.row`.
+                    row_ascents[pc.row] = row_ascents[pc.row].max(req_asc);
+                    // Available space below row `pc.row`'s baseline across the spanned rows.
+                    let mut avail_below = row_descents[pc.row];
+                    for r in (pc.row + 1)..(pc.row + pc.rowspan) {
+                        avail_below += row_gap + row_ascents[r] + row_descents[r];
+                    }
+                    if req_desc > avail_below {
+                        let extra = (req_desc - avail_below) / pc.rowspan as f32;
+                        for d in row_descents.iter_mut().skip(pc.row).take(pc.rowspan) {
+                            *d += extra;
+                        }
+                    }
+                }
+                RowAlign::Top | RowAlign::Bottom | RowAlign::Center => {
+                    let cell_h = pc.box_.ascent + pc.box_.descent;
+                    let mut span_h = 0.0_f32;
+                    for r in pc.row..(pc.row + pc.rowspan) {
+                        span_h += row_ascents[r] + row_descents[r];
+                        if r + 1 < pc.row + pc.rowspan {
+                            span_h += row_gap;
+                        }
+                    }
+                    if cell_h > span_h {
+                        let extra = (cell_h - span_h) / pc.rowspan as f32;
+                        for d in row_descents.iter_mut().skip(pc.row).take(pc.rowspan) {
+                            *d += extra;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut col_x = vec![0.0_f32; num_cols];
+    let mut cur_x = 0.0_f32;
+    for c in 0..num_cols {
+        col_x[c] = cur_x;
+        cur_x += col_widths[c] + col_gap_after(c);
+    }
+    let total_w = cur_x;
+
+    let total_h: f32 = (0..num_rows)
+        .map(|i| row_ascents[i] + row_descents[i])
+        .sum::<f32>()
+        + row_gap * num_rows.saturating_sub(1) as f32;
+
+    let mut row_y = vec![0.0_f32; num_rows];
+    let mut cur_y = -(total_h * 0.5 + row_axis);
+    for r in 0..num_rows {
+        row_y[r] = cur_y;
+        cur_y += row_ascents[r] + row_descents[r] + row_gap;
+    }
+
+    let mut out = LayoutBox::empty();
+    for pc in placed {
+        let mut span_w = 0.0_f32;
+        for c in pc.col..(pc.col + pc.colspan) {
+            span_w += col_widths[c];
+            if c + 1 < pc.col + pc.colspan {
+                span_w += col_gap_after(c);
+            }
+        }
+        let mut span_h = 0.0_f32;
+        for r in pc.row..(pc.row + pc.rowspan) {
+            span_h += row_ascents[r] + row_descents[r];
+            if r + 1 < pc.row + pc.rowspan {
+                span_h += row_gap;
+            }
+        }
+
+        let align = if is_aligned {
+            if pc.col % 2 == 0 {
+                ColumnAlign::Right
+            } else {
+                ColumnAlign::Left
+            }
+        } else {
+            let row_level = row_col_aligns.get(pc.row).and_then(|v| {
+                if v.is_empty() {
+                    None
+                } else {
+                    v.get(pc.col).or_else(|| v.last()).copied()
+                }
+            });
+            pc.col_align
+                .or(row_level)
+                .or_else(|| col_aligns.get(pc.col).or_else(|| col_aligns.last()).copied())
+                .unwrap_or(ColumnAlign::Center)
+        };
+        let cell_x = match align {
+            ColumnAlign::Left => col_x[pc.col],
+            ColumnAlign::Center => col_x[pc.col] + (span_w - pc.box_.width) * 0.5,
+            ColumnAlign::Right => col_x[pc.col] + (span_w - pc.box_.width),
+        };
+
+        let cell_y = match pc.row_align {
+            RowAlign::Baseline => row_y[pc.row] + row_ascents[pc.row],
+            RowAlign::Axis => row_y[pc.row] + row_ascents[pc.row] - row_axis + pc.cell_axis,
+            RowAlign::Top => row_y[pc.row] + pc.box_.ascent,
+            RowAlign::Bottom => row_y[pc.row] + span_h - pc.box_.descent,
+            RowAlign::Center => {
+                row_y[pc.row]
+                    + (span_h - (pc.box_.ascent + pc.box_.descent)) * 0.5
+                    + pc.box_.ascent
+            }
+        };
+
+        out.push_box(cell_x, cell_y, pc.box_);
+    }
+
     out.width = total_w;
     out
 }

@@ -72,6 +72,46 @@ pub(crate) enum ColumnAlign {
     Right,
 }
 
+/// Row vertical alignment in a matrix/table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RowAlign {
+    Top,
+    Bottom,
+    Center,
+    #[default]
+    Baseline,
+    Axis,
+}
+
+/// A single cell in a MathML `<mtable>` or LaTeX matrix/array.
+#[derive(Debug, Clone)]
+pub(crate) struct TableCell {
+    pub content: Node,
+    pub col_align: Option<ColumnAlign>,
+    pub row_align: Option<RowAlign>,
+    pub colspan: usize,
+    pub rowspan: usize,
+}
+
+impl TableCell {
+    pub fn simple(content: Node) -> Self {
+        Self {
+            content,
+            col_align: None,
+            row_align: None,
+            colspan: 1,
+            rowspan: 1,
+        }
+    }
+}
+
+/// Script level adjustment on `<mstyle scriptlevel="...">`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptLevelChange {
+    Absolute(u8),
+    Delta(i8),
+}
+
 /// Enclosure notation for `<menclose>` and LaTeX `\boxed` / `\cancel`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EncloseNotation {
@@ -202,13 +242,17 @@ pub(crate) enum Node {
         span: Option<Span>,
     },
     Table {
-        rows: Vec<Vec<Node>>,
+        rows: Vec<Vec<TableCell>>,
         col_aligns: Vec<ColumnAlign>,
+        row_col_aligns: Vec<Vec<ColumnAlign>>,
+        row_aligns: Vec<RowAlign>,
         is_aligned: bool,
         span: Option<Span>,
     },
     Space {
-        width_em: f32,
+        width: Length,
+        height: Length,
+        depth: Length,
         span: Option<Span>,
     },
     Phantom {
@@ -220,6 +264,8 @@ pub(crate) enum Node {
         display_style: Option<DisplayStyle>,
         variant: Option<MathVariant>,
         color: Option<String>,
+        font_size: Option<Length>,
+        script_level: Option<ScriptLevelChange>,
         span: Option<Span>,
     },
     Accent {

@@ -163,7 +163,6 @@ const comparisonRows = groupedCases
       <td class="render-cell">
         <div class="svg-wrap mjx-wrap">${c.mathjax.ok ? c.mathjax.svg : `<span class="err-msg">${escapeHtml(c.mathjax.error || 'Failed')}</span>`}</div>
       </td>
-      <td class="katex-cell">${escapeHtml(c.katex.status)}</td>
     </tr>`;
       })
       .join('\n')
@@ -275,7 +274,6 @@ const html = `<!doctype html>
     }
     .mjx-wrap svg { font-size: 24px; }
     .metrics { font-size: 0.75rem; color: var(--muted); margin-top: 0.25rem; }
-    .katex-cell { font-size: 0.82rem; min-width: 150px; }
     .pill {
       display: inline-block;
       padding: 0.15rem 0.5rem;
@@ -328,7 +326,6 @@ const html = `<!doctype html>
             <th>Input</th>
             <th>Mathrax (Rust / OpenType MATH)</th>
             <th>MathJax v${escapeHtml(mathjaxPkg.version)} (JS / SVG)</th>
-            <th>KaTeX Probe</th>
           </tr>
         </thead>
         <tbody>
@@ -453,16 +450,15 @@ This page summarizes how Mathrax compares against established third-party math r
 |---|---|---|---|
 | **Mathrax** | \`v${data.mathrax_version}\` | Subject under test | Default: \`NewCMMath-Regular.otf\` (switchable to \`STIXTwoMath.otf\`) → \`DisplayList\` → SVG |
 | **MathJax** | \`v${mathjaxPkg.version}\` | Visual reference (MathML + LaTeX) | Default \`mathjax-newcm\` Node SVG (\`fontCache: "none"\`) |
-| **KaTeX** | \`v${katexPkg.version}\` | LaTeX feature probe | \`renderToString\` (\`throwOnError: true\`) |
 
 ## Summary (${enrichedCases.length} Visual Cases)
 
-| Case | Format | Display | Mathrax (NewCM) | MathJax v${mathjaxPkg.version} | KaTeX v${katexPkg.version} |
-|---|---|---|---|---|---|
+| Case | Format | Display | Mathrax (NewCM) | MathJax v${mathjaxPkg.version} |
+|---|---|---|---|---|
 ${enrichedCases
   .map(
     (c) =>
-      `| \`${c.id}\` | ${c.format} | ${c.display} | ✅ SVG (w=${c.renders[defaultFontId].advance_width.toFixed(1)}) | ${c.mathjax.ok ? '✅ SVG' : '❌ Error'} | ${c.katex.status} |`
+      `| \`${c.id}\` | ${c.format} | ${c.display} | ✅ SVG (w=${c.renders[defaultFontId].advance_width.toFixed(1)}) | ${c.mathjax.ok ? '✅ SVG' : '❌ Error'} |`
   )
   .join('\n')}
 `;

@@ -3,7 +3,8 @@ use roxmltree::{Document, Node as XmlNode, ParsingOptions};
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
-    MathVariant, Node, OperatorForm, OperatorNode, PaddedDim,
+    MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, RowAlign, ScriptLevelChange,
+    TableCell,
 };
 
 const MAX_INPUT_BYTES: usize = 256 * 1024;
@@ -140,6 +141,66 @@ fn parse_length(s: &str) -> Option<Length> {
     match len {
         Length::Em(v) | Length::Px(v) if v.is_finite() => Some(len),
         _ => None,
+    }
+}
+
+fn parse_col_align(tok: &str) -> ColumnAlign {
+    match tok.trim() {
+        "left" => ColumnAlign::Left,
+        "right" => ColumnAlign::Right,
+        _ => ColumnAlign::Center,
+    }
+}
+
+fn parse_row_align(tok: &str) -> RowAlign {
+    match tok.trim() {
+        "top" => RowAlign::Top,
+        "bottom" => RowAlign::Bottom,
+        "center" => RowAlign::Center,
+        "axis" => RowAlign::Axis,
+        _ => RowAlign::Baseline,
+    }
+}
+
+fn parse_span_count(s: &str) -> usize {
+    s.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n >= 1)
+        .unwrap_or(1)
+        .min(64)
+}
+
+fn parse_script_level(s: &str) -> Option<ScriptLevelChange> {
+    let t = s.trim();
+    if let Some(rest) = t.strip_prefix('+') {
+        rest.parse::<i8>().ok().map(ScriptLevelChange::Delta)
+    } else if let Some(rest) = t.strip_prefix('-') {
+        rest.parse::<i8>()
+            .ok()
+            .and_then(|v| v.checked_neg())
+            .map(ScriptLevelChange::Delta)
+    } else {
+        t.parse::<u8>().ok().map(ScriptLevelChange::Absolute)
+    }
+}
+
+fn parse_mathsize(s: &str) -> Option<Length> {
+    let t = s.trim();
+    match t {
+        "small" => Some(Length::Em(0.75)),
+        "normal" => Some(Length::Em(1.0)),
+        "big" => Some(Length::Em(1.5)),
+        _ => {
+            if let Some(pct) = t.strip_suffix('%') {
+                let v = pct.trim().parse::<f32>().ok()?;
+                (v.is_finite() && v > 0.0).then_some(Length::Em(v / 100.0))
+            } else {
+                parse_length(t).filter(|len| match *len {
+                    Length::Em(v) | Length::Px(v) => v.is_finite() && v > 0.0,
+                })
+            }
+        }
     }
 }
 
@@ -537,44 +598,74 @@ fn lower_element(
         "mtable" => {
             let col_aligns: Vec<ColumnAlign> = el
                 .attribute("columnalign")
-                .map(|s| {
-                    s.split_whitespace()
-                        .map(|tok| match tok {
-                            "left" => ColumnAlign::Left,
-                            "right" => ColumnAlign::Right,
-                            _ => ColumnAlign::Center,
-                        })
-                        .collect()
-                })
+                .map(|s| s.split_whitespace().map(parse_col_align).collect())
+                .unwrap_or_default();
+            let row_aligns: Vec<RowAlign> = el
+                .attribute("rowalign")
+                .map(|s| s.split_whitespace().map(parse_row_align).collect())
                 .unwrap_or_default();
             let mut rows = Vec::new();
+            let mut row_col_aligns = Vec::new();
             for row_el in child_elements(el) {
                 if row_el.tag_name().name() == "mtr" {
+                    let r_col_aligns: Vec<ColumnAlign> = row_el
+                        .attribute("columnalign")
+                        .map(|s| s.split_whitespace().map(parse_col_align).collect())
+                        .unwrap_or_default();
+                    let row_align_override = row_el.attribute("rowalign").map(parse_row_align);
                     let mut cells = Vec::new();
-                    for cell_el in child_elements(row_el) {
-                        if cell_el.tag_name().name() == "mtd" {
-                            cells.push(lower_row_elements(
-                                &child_elements(cell_el),
-                                depth + 2,
-                                diags,
-                            )?);
-                        }
+                    for cell_el in child_elements(row_el)
+                        .into_iter()
+                        .filter(|e| e.tag_name().name() == "mtd")
+                    {
+                        let content = lower_row_elements(&child_elements(cell_el), depth + 2, diags)?;
+                        let col_align = cell_el.attribute("columnalign").map(parse_col_align);
+                        let row_align = cell_el
+                            .attribute("rowalign")
+                            .map(parse_row_align)
+                            .or(row_align_override);
+                        let colspan = cell_el
+                            .attribute("columnspan")
+                            .map(parse_span_count)
+                            .unwrap_or(1);
+                        let rowspan = cell_el
+                            .attribute("rowspan")
+                            .map(parse_span_count)
+                            .unwrap_or(1);
+                        cells.push(TableCell {
+                            content,
+                            col_align,
+                            row_align,
+                            colspan,
+                            rowspan,
+                        });
                     }
                     rows.push(cells);
+                    row_col_aligns.push(r_col_aligns);
                 }
             }
             Ok(Node::Table {
                 rows,
                 col_aligns,
+                row_col_aligns,
+                row_aligns,
                 is_aligned: false,
                 span,
             })
         }
         "mspace" => Ok(Node::Space {
-            width_em: el
+            width: el
                 .attribute("width")
-                .and_then(parse_length_em)
-                .unwrap_or(0.0),
+                .and_then(parse_length)
+                .unwrap_or(Length::Px(0.0)),
+            height: el
+                .attribute("height")
+                .and_then(parse_length)
+                .unwrap_or(Length::Px(0.0)),
+            depth: el
+                .attribute("depth")
+                .and_then(parse_length)
+                .unwrap_or(Length::Px(0.0)),
             span,
         }),
         "mphantom" => Ok(Node::Phantom {
@@ -591,11 +682,18 @@ fn lower_element(
             });
             let variant = el.attribute("mathvariant").and_then(parse_variant);
             let color = el.attribute("mathcolor").map(str::to_string);
+            let font_size = el
+                .attribute("mathsize")
+                .or_else(|| el.attribute("fontsize"))
+                .and_then(parse_mathsize);
+            let script_level = el.attribute("scriptlevel").and_then(parse_script_level);
             Ok(Node::Styled {
                 content: Box::new(lower_row_elements(&child_elements(el), depth + 1, diags)?),
                 display_style,
                 variant,
                 color,
+                font_size,
+                script_level,
                 span,
             })
         }

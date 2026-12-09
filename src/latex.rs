@@ -1,7 +1,7 @@
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
-    AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, LimitsMode,
-    MathVariant, Node, OperatorNode, TexAtomClass,
+    AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
+    MathVariant, Node, OperatorNode, TableCell, TexAtomClass,
 };
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -351,6 +351,8 @@ impl<'a> Parser<'a> {
                     display_style: Some(DisplayStyle::Display),
                     variant: None,
                     color: None,
+                    font_size: None,
+                    script_level: None,
                     span,
                 };
                 Ok(Node::Enclose {
@@ -400,8 +402,13 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Ok(Node::Table {
-                    rows,
+                    rows: rows
+                        .into_iter()
+                        .map(|r| r.into_iter().map(TableCell::simple).collect())
+                        .collect(),
                     col_aligns: vec![ColumnAlign::Center],
+                    row_col_aligns: Vec::new(),
+                    row_aligns: Vec::new(),
                     is_aligned: false,
                     span: Some(Span::new(start, self.pos)),
                 })
@@ -595,6 +602,8 @@ impl<'a> Parser<'a> {
                 display_style: None,
                 variant: Some(MathVariant::Normal),
                 color: None,
+                font_size: None,
+                script_level: None,
                 span,
             }),
             "mathbf" => Ok(Node::Styled {
@@ -602,6 +611,8 @@ impl<'a> Parser<'a> {
                 display_style: None,
                 variant: Some(MathVariant::Bold),
                 color: None,
+                font_size: None,
+                script_level: None,
                 span,
             }),
             "mathbb" => Ok(Node::Styled {
@@ -609,6 +620,8 @@ impl<'a> Parser<'a> {
                 display_style: None,
                 variant: Some(MathVariant::DoubleStruck),
                 color: None,
+                font_size: None,
+                script_level: None,
                 span,
             }),
             "displaystyle" => Ok(Node::Styled {
@@ -616,6 +629,8 @@ impl<'a> Parser<'a> {
                 display_style: Some(DisplayStyle::Display),
                 variant: None,
                 color: None,
+                font_size: None,
+                script_level: None,
                 span,
             }),
             "textstyle" => Ok(Node::Styled {
@@ -623,26 +638,38 @@ impl<'a> Parser<'a> {
                 display_style: Some(DisplayStyle::Inline),
                 variant: None,
                 color: None,
+                font_size: None,
+                script_level: None,
                 span,
             }),
             "!" => Ok(Node::Space {
-                width_em: -3.0 / 18.0,
+                width: Length::Em(-3.0 / 18.0),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
                 span,
             }),
             "," => Ok(Node::Space {
-                width_em: 3.0 / 18.0,
+                width: Length::Em(3.0 / 18.0),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
                 span,
             }),
             ":" => Ok(Node::Space {
-                width_em: 4.0 / 18.0,
+                width: Length::Em(4.0 / 18.0),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
                 span,
             }),
             ";" => Ok(Node::Space {
-                width_em: 5.0 / 18.0,
+                width: Length::Em(5.0 / 18.0),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
                 span,
             }),
             "quad" => Ok(Node::Space {
-                width_em: 1.0,
+                width: Length::Em(1.0),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
                 span,
             }),
             "sum" => Ok(large_op("\u{2211}", true, span)),
@@ -715,7 +742,7 @@ impl<'a> Parser<'a> {
         let mut current_row = Vec::new();
         loop {
             let cell = self.parse_sequence(depth + 1, Some("cell"))?;
-            current_row.push(cell);
+            current_row.push(TableCell::simple(cell));
             self.skip_ws();
             if self.peek() == Some('&') {
                 self.bump();
@@ -761,6 +788,8 @@ impl<'a> Parser<'a> {
         let table = Node::Table {
             rows,
             col_aligns,
+            row_col_aligns: Vec::new(),
+            row_aligns: Vec::new(),
             is_aligned,
             span,
         };
