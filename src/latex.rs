@@ -1,7 +1,7 @@
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
-    ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node, OperatorNode,
-    TexAtomClass,
+    AccentKind, ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node,
+    OperatorNode, TexAtomClass,
 };
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -74,6 +74,9 @@ impl<'a> Parser<'a> {
             if stop == Some("}") && ch == '}' {
                 break;
             }
+            if stop == Some("]") && ch == ']' {
+                break;
+            }
             if stop == Some("\\right") && self.rest().starts_with("\\right") {
                 break;
             }
@@ -133,6 +136,8 @@ impl<'a> Parser<'a> {
                 sub: sub.map(Box::new),
                 sup: sup.map(Box::new),
                 limits,
+                accent: false,
+                accentunder: false,
                 span: Some(Span::new(start, self.pos)),
             })
         } else {
@@ -341,6 +346,136 @@ impl<'a> Parser<'a> {
                 Ok(Node::Radical {
                     radicand: Box::new(radicand),
                     index,
+                    span,
+                })
+            }
+            "hat" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{0302}'),
+                    stretchy: false,
+                    span,
+                })
+            }
+            "widehat" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{0302}'),
+                    stretchy: true,
+                    span,
+                })
+            }
+            "tilde" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{0303}'),
+                    stretchy: false,
+                    span,
+                })
+            }
+            "widetilde" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{0303}'),
+                    stretchy: true,
+                    span,
+                })
+            }
+            "bar" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{0304}'),
+                    stretchy: false,
+                    span,
+                })
+            }
+            "dot" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{0307}'),
+                    stretchy: false,
+                    span,
+                })
+            }
+            "vec" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{20D7}'),
+                    stretchy: false,
+                    span,
+                })
+            }
+            "overline" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Overbar,
+                    stretchy: true,
+                    span,
+                })
+            }
+            "underline" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind: AccentKind::Underbar,
+                    stretchy: true,
+                    span,
+                })
+            }
+            "xrightarrow" | "xleftarrow" => {
+                self.skip_ws();
+                let under = if self.peek() == Some('[') {
+                    let bracket_start = self.pos;
+                    self.bump();
+                    let under_node = self.parse_sequence(depth + 1, Some("]"))?;
+                    if self.peek() == Some(']') {
+                        self.bump();
+                    } else {
+                        return Err(Error::ParseError {
+                            message: "unclosed '[' in stretchy arrow optional argument".to_string(),
+                            span: Some(Span::new(bracket_start, self.pos)),
+                        });
+                    }
+                    match &under_node {
+                        Node::Row(items) if items.is_empty() => None,
+                        _ => Some(Box::new(under_node)),
+                    }
+                } else {
+                    None
+                };
+                self.skip_ws();
+                if self.peek().is_none() {
+                    return Err(Error::ParseError {
+                        message: format!("\\{name} requires an overscript argument"),
+                        span,
+                    });
+                }
+                let over_node = self.parse_arg(depth + 1)?;
+                let over = match &over_node {
+                    Node::Row(items) if items.is_empty() => None,
+                    _ => Some(Box::new(over_node)),
+                };
+                let op_text = if name == "xrightarrow" {
+                    "\u{2192}"
+                } else {
+                    "\u{2190}"
+                };
+                let mut op = OperatorNode::simple(op_text, span);
+                op.tex_class = Some(TexAtomClass::Rel);
+                Ok(Node::StretchyOp {
+                    op,
+                    over,
+                    under,
+                    accent: false,
+                    accentunder: false,
                     span,
                 })
             }

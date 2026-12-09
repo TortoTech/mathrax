@@ -72,6 +72,19 @@ pub(crate) enum ColumnAlign {
     Right,
 }
 
+/// Kind of accent or bar applied to a base expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AccentKind {
+    /// Glyph accent above the base (e.g. `\hat`, `\bar`, `\vec`, `\widehat`, `\widetilde`).
+    Glyph(char),
+    /// Glyph accent below the base (e.g. MathML `<munder accentunder="true">`).
+    UnderGlyph(char),
+    /// Solid horizontal bar above the base (`\overline`, MathML overbar).
+    Overbar,
+    /// Solid horizontal bar below the base (`\underline`, MathML underbar).
+    Underbar,
+}
+
 /// Operator node preserving both MathML and TeX layout intent.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -139,6 +152,8 @@ pub(crate) enum Node {
         sub: Option<Box<Node>>,
         sup: Option<Box<Node>>,
         limits: LimitsMode,
+        accent: bool,
+        accentunder: bool,
         span: Option<Span>,
     },
     Fenced {
@@ -165,6 +180,20 @@ pub(crate) enum Node {
         display_style: Option<DisplayStyle>,
         variant: Option<MathVariant>,
         color: Option<String>,
+        span: Option<Span>,
+    },
+    Accent {
+        base: Box<Node>,
+        kind: AccentKind,
+        stretchy: bool,
+        span: Option<Span>,
+    },
+    StretchyOp {
+        op: OperatorNode,
+        over: Option<Box<Node>>,
+        under: Option<Box<Node>>,
+        accent: bool,
+        accentunder: bool,
         span: Option<Span>,
     },
 }

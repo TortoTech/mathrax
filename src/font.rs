@@ -59,6 +59,20 @@ pub struct MathConstants {
     pub radical_kern_before_degree: f32,
     pub radical_kern_after_degree: f32,
     pub radical_degree_bottom_raise_percent: f32,
+
+    pub accent_base_height: f32,
+    pub flattened_accent_base_height: f32,
+    pub overbar_vertical_gap: f32,
+    pub overbar_rule_thickness: f32,
+    pub overbar_extra_ascender: f32,
+    pub underbar_vertical_gap: f32,
+    pub underbar_rule_thickness: f32,
+    pub underbar_extra_descender: f32,
+
+    pub stretch_stack_top_shift_up: f32,
+    pub stretch_stack_bottom_shift_down: f32,
+    pub stretch_stack_gap_above_min: f32,
+    pub stretch_stack_gap_below_min: f32,
 }
 
 /// Scaled metrics of a single glyph at a given font size (in logical units).
@@ -182,6 +196,19 @@ impl<'a> FontFace<'a> {
             radical_degree_bottom_raise_percent: f32::from(
                 c.radical_degree_bottom_raise_percent(),
             ) / 100.0,
+
+            accent_base_height: mv(c.accent_base_height()),
+            flattened_accent_base_height: mv(c.flattened_accent_base_height()),
+            overbar_vertical_gap: mv(c.overbar_vertical_gap()),
+            overbar_rule_thickness: mv(c.overbar_rule_thickness()).max(0.03),
+            overbar_extra_ascender: mv(c.overbar_extra_ascender()),
+            underbar_vertical_gap: mv(c.underbar_vertical_gap()),
+            underbar_rule_thickness: mv(c.underbar_rule_thickness()).max(0.03),
+            underbar_extra_descender: mv(c.underbar_extra_descender()),
+            stretch_stack_top_shift_up: mv(c.stretch_stack_top_shift_up()),
+            stretch_stack_bottom_shift_down: mv(c.stretch_stack_bottom_shift_down()),
+            stretch_stack_gap_above_min: mv(c.stretch_stack_gap_above_min()),
+            stretch_stack_gap_below_min: mv(c.stretch_stack_gap_below_min()),
         };
 
         Ok(Self {
@@ -217,6 +244,55 @@ impl<'a> FontFace<'a> {
             .and_then(|ic| ic.get(glyph))
             .map(|v| (f32::from(v.value) / self.units_per_em) * font_size)
             .unwrap_or(0.0)
+    }
+
+    /// Top accent attachment horizontal coordinate from the OpenType `MATH` table, if present.
+    pub fn top_accent_attachment(&self, glyph: GlyphId, font_size: f32) -> Option<f32> {
+        self.face
+            .tables()
+            .math
+            .and_then(|m| m.glyph_info)
+            .and_then(|gi| gi.top_accent_attachments)
+            .and_then(|ta| ta.get(glyph))
+            .map(|v| (f32::from(v.value) / self.units_per_em) * font_size)
+    }
+
+    /// Apply a GSUB Single Substitution feature (e.g. `flac` for flattened accents, `dtls` for dotless forms).
+    pub fn substitute_single_feature(&self, glyph: GlyphId, tag_bytes: [u8; 4]) -> Option<GlyphId> {
+        use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+        use ttf_parser::Tag;
+
+        let gsub = self.face.tables().gsub?;
+        let target_tag = Tag::from_bytes(&tag_bytes);
+        for feature in gsub.features.into_iter() {
+            if feature.tag != target_tag {
+                continue;
+            }
+            for lookup_index in feature.lookup_indices.into_iter() {
+                let Some(lookup) = gsub.lookups.get(lookup_index) else {
+                    continue;
+                };
+                for subtable in lookup.subtables.into_iter::<SubstitutionSubtable<'_>>() {
+                    if let SubstitutionSubtable::Single(single) = subtable {
+                        let mapped = match single {
+                            SingleSubstitution::Format1 { coverage, delta } => {
+                                coverage.get(glyph).map(|_| {
+                                    GlyphId(glyph.0.wrapping_add_signed(delta))
+                                })
+                            }
+                            SingleSubstitution::Format2 {
+                                coverage,
+                                substitutes,
+                            } => coverage.get(glyph).and_then(|idx| substitutes.get(idx)),
+                        };
+                        if let Some(out) = mapped {
+                            return Some(out);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn glyph_metrics(&self, glyph: GlyphId, font_size: f32) -> GlyphMetrics {
@@ -267,6 +343,45 @@ impl<'a> FontFace<'a> {
     pub fn vertical_assembly(&self, glyph: GlyphId) -> Option<GlyphAssembly> {
         let variants = self.face.tables().math.and_then(|m| m.variants)?;
         let construction = variants.vertical_constructions.get(glyph)?;
+        let assembly = construction.assembly?;
+        let parts = assembly
+            .parts
+            .into_iter()
+            .map(|p| AssemblyPart {
+                glyph: p.glyph_id,
+                start_connector_length: f32::from(p.start_connector_length) / self.units_per_em,
+                end_connector_length: f32::from(p.end_connector_length) / self.units_per_em,
+                full_advance: f32::from(p.full_advance) / self.units_per_em,
+                is_extender: p.part_flags.extender(),
+            })
+            .collect();
+        let italic_correction =
+            f32::from(assembly.italics_correction.value) / self.units_per_em;
+        Some(GlyphAssembly {
+            parts,
+            italic_correction,
+        })
+    }
+
+    /// Precomposed horizontal size variants for a glyph, returning `(GlyphId, advance_em)`.
+    pub fn horizontal_variants(&self, glyph: GlyphId) -> Vec<(GlyphId, f32)> {
+        let Some(variants) = self.face.tables().math.and_then(|m| m.variants) else {
+            return Vec::new();
+        };
+        let Some(construction) = variants.horizontal_constructions.get(glyph) else {
+            return Vec::new();
+        };
+        construction
+            .variants
+            .into_iter()
+            .map(|v| (v.variant_glyph, f32::from(v.advance_measurement) / self.units_per_em))
+            .collect()
+    }
+
+    /// Horizontal multi-part glyph assembly recipe, if present in the `MATH` table.
+    pub fn horizontal_assembly(&self, glyph: GlyphId) -> Option<GlyphAssembly> {
+        let variants = self.face.tables().math.and_then(|m| m.variants)?;
+        let construction = variants.horizontal_constructions.get(glyph)?;
         let assembly = construction.assembly?;
         let parts = assembly
             .parts

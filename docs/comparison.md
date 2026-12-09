@@ -14,7 +14,7 @@ This page summarizes how Mathrax compares against established third-party math r
 | **MathJax** | `v4.1.3` | Visual reference (MathML + LaTeX) | Default `mathjax-newcm` Node SVG (`fontCache: "none"`) |
 | **KaTeX** | `v0.19.1` | LaTeX feature probe | `renderToString` (`throwOnError: true`) |
 
-## Summary (20 Visual Cases)
+## Summary (24 Visual Cases)
 
 | Case | Format | Display | Mathrax (NewCM) | MathJax v4.1.3 | KaTeX v0.19.1 |
 |---|---|---|---|---|---|
@@ -38,3 +38,7 @@ This page summarizes how Mathrax compares against established third-party math r
 | `column_align_mathml` | mathml | display | ✅ SVG (w=115.2) | ✅ SVG | N/A (MathML input) |
 | `styles_variants_latex` | latex | inline | ✅ SVG (w=164.8) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
 | `styles_variants_mathml` | mathml | inline | ✅ SVG (w=164.8) | ✅ SVG | N/A (MathML input) |
+| `accents_bars_latex` | latex | display | ✅ SVG (w=176.9) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `accents_bars_mathml` | mathml | display | ✅ SVG (w=176.9) | ✅ SVG | N/A (MathML input) |
+| `wide_accents_arrows_latex` | latex | display | ✅ SVG (w=180.9) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
+| `wide_accents_arrows_mathml` | mathml | display | ✅ SVG (w=180.9) | ✅ SVG | N/A (MathML input) |

@@ -58,6 +58,14 @@ status = "supported"
 notes = "Supports vertical stretchy delimiters (precomposed variants + multi-part assembly) and custom open/close/separators."
 
 [[features]]
+id = "mml.accents"
+format = "mathml"
+category = "Accents & Stretchy Arrows"
+syntax = "<mover accent>, <munder accentunder>, overbar/underbar, horizontal stretchy <mo>"
+status = "supported"
+notes = "Uses OpenType MATH topAccentAttachment, flac/dtls substitutions, overbar/underbar constants, and horizontal variants/assembly (wide accents limited to font-provided variants)."
+
+[[features]]
 id = "mml.mtable"
 format = "mathml"
 category = "Tables & Matrices"
@@ -120,6 +128,14 @@ category = "Delimiters & Matrices"
 syntax = "\\left...\\right, pmatrix, bmatrix, matrix, array{lcr}"
 status = "supported"
 notes = "Vertical stretchy delimiters (variants + assembly) and column-aligned matrices."
+
+[[features]]
+id = "tex.accents"
+format = "latex"
+category = "Accents & Stretchy Arrows"
+syntax = "\\hat, \\bar, \\tilde, \\vec, \\dot, \\overline, \\underline, \\widehat, \\widetilde, \\xrightarrow, \\xleftarrow"
+status = "supported"
+notes = "Fixed & wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar rules, and horizontal stretchy labeled arrows."
 
 [[features]]
 id = "tex.styles_space"
@@ -336,6 +352,46 @@ format = "mathml"
 display = "inline"
 input = "<math><msup><mi mathvariant=\"double-struck\">R</mi><mi>n</mi></msup><mo>&#x2192;</mo><mi mathvariant=\"bold\">v</mi><mo>+</mo><mtext>const</mtext></math>"
 features = ["mml.tokens", "mml.scripts", "mml.op_spacing"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "accents_bars_latex"
+title = "Accents & Overline/Underline"
+format = "latex"
+display = "display"
+input = "\\hat{x} + \\vec{v} + \\overline{a+b} + \\underline{c}"
+features = ["tex.accents", "tex.basic"]
+visual = true
+expect_rects = 2
+
+[[cases]]
+id = "accents_bars_mathml"
+title = "Accents & Overline/Underline"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mover accent=\"true\"><mi>x</mi><mo>^</mo></mover><mo>+</mo><mover accent=\"true\"><mi>v</mi><mo>&#x20D7;</mo></mover><mo>+</mo><mover accent=\"true\"><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mo>&#xAF;</mo></mover><mo>+</mo><munder accentunder=\"true\"><mi>c</mi><mo>_</mo></munder></math>"
+features = ["mml.accents", "mml.op_spacing"]
+visual = true
+expect_rects = 2
+
+[[cases]]
+id = "wide_accents_arrows_latex"
+title = "Wide Accents & Stretchy Arrow"
+format = "latex"
+display = "display"
+input = "\\widehat{x+y} \\xrightarrow[n \\to \\infty]{f+g} \\widetilde{u+v}"
+features = ["tex.accents", "tex.basic"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "wide_accents_arrows_mathml"
+title = "Wide Accents & Stretchy Arrow"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mover accent=\"true\"><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><mo stretchy=\"true\">^</mo></mover><munderover><mo>&#x2192;</mo><mrow><mi>n</mi><mo>&#x2192;</mo><mo>&#x221E;</mo></mrow><mrow><mi>f</mi><mo>+</mo><mi>g</mi></mrow></munderover><mover accent=\"true\"><mrow><mi>u</mi><mo>+</mo><mi>v</mi></mrow><mo stretchy=\"true\">~</mo></mover></math>"
+features = ["mml.accents", "mml.op_spacing"]
 visual = true
 expect_rects = 0
 

@@ -2,8 +2,8 @@ use roxmltree::{Document, Node as XmlNode, ParsingOptions};
 
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
-    ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node, OperatorForm,
-    OperatorNode,
+    AccentKind, ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node,
+    OperatorForm, OperatorNode,
 };
 
 const MAX_INPUT_BYTES: usize = 256 * 1024;
@@ -108,10 +108,13 @@ fn parse_length_em(s: &str) -> Option<f32> {
 }
 
 fn parse_bool(s: &str) -> Option<bool> {
-    match s.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if trimmed.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -218,6 +221,8 @@ fn lower_element(
                 sub: Some(Box::new(lower_element(children[1], depth + 1, diags)?)),
                 sup: None,
                 limits: LimitsMode::Side,
+                accent: false,
+                accentunder: false,
                 span,
             })
         }
@@ -234,6 +239,8 @@ fn lower_element(
                 sub: None,
                 sup: Some(Box::new(lower_element(children[1], depth + 1, diags)?)),
                 limits: LimitsMode::Side,
+                accent: false,
+                accentunder: false,
                 span,
             })
         }
@@ -250,6 +257,8 @@ fn lower_element(
                 sub: Some(Box::new(lower_element(children[1], depth + 1, diags)?)),
                 sup: Some(Box::new(lower_element(children[2], depth + 1, diags)?)),
                 limits: LimitsMode::Side,
+                accent: false,
+                accentunder: false,
                 span,
             })
         }
@@ -262,12 +271,34 @@ fn lower_element(
                 });
             }
             let base = lower_element(children[0], depth + 1, diags)?;
+            let under = lower_element(children[1], depth + 1, diags)?;
+            let accentunder = el.attribute("accentunder").and_then(parse_bool);
+            if let Some(op_node) = stretchy_horizontal_base(&base) {
+                return Ok(Node::StretchyOp {
+                    op: op_node,
+                    over: None,
+                    under: Some(Box::new(under)),
+                    accent: false,
+                    accentunder: accentunder.unwrap_or(false),
+                    span,
+                });
+            }
+            if let Some((kind, stretchy)) = extract_under_accent(&under, accentunder) {
+                return Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind,
+                    stretchy,
+                    span,
+                });
+            }
             let limits = infer_underover_limits(&base);
             Ok(Node::Scripts {
                 base: Box::new(base),
-                sub: Some(Box::new(lower_element(children[1], depth + 1, diags)?)),
+                sub: Some(Box::new(under)),
                 sup: None,
                 limits,
+                accent: false,
+                accentunder: accentunder.unwrap_or(false),
                 span,
             })
         }
@@ -280,12 +311,34 @@ fn lower_element(
                 });
             }
             let base = lower_element(children[0], depth + 1, diags)?;
+            let over = lower_element(children[1], depth + 1, diags)?;
+            let accent_attr = el.attribute("accent").and_then(parse_bool);
+            if let Some(op_node) = stretchy_horizontal_base(&base) {
+                return Ok(Node::StretchyOp {
+                    op: op_node,
+                    over: Some(Box::new(over)),
+                    under: None,
+                    accent: accent_attr.unwrap_or(false),
+                    accentunder: false,
+                    span,
+                });
+            }
+            if let Some((kind, stretchy)) = extract_over_accent(&over, accent_attr) {
+                return Ok(Node::Accent {
+                    base: Box::new(base),
+                    kind,
+                    stretchy,
+                    span,
+                });
+            }
             let limits = infer_underover_limits(&base);
             Ok(Node::Scripts {
                 base: Box::new(base),
                 sub: None,
-                sup: Some(Box::new(lower_element(children[1], depth + 1, diags)?)),
+                sup: Some(Box::new(over)),
                 limits,
+                accent: accent_attr.unwrap_or(false),
+                accentunder: false,
                 span,
             })
         }
@@ -298,12 +351,87 @@ fn lower_element(
                 });
             }
             let base = lower_element(children[0], depth + 1, diags)?;
+            let under = lower_element(children[1], depth + 1, diags)?;
+            let over = lower_element(children[2], depth + 1, diags)?;
+            let accent_attr = el.attribute("accent").and_then(parse_bool);
+            let accentunder_attr = el.attribute("accentunder").and_then(parse_bool);
+            if let Some(op_node) = stretchy_horizontal_base(&base) {
+                return Ok(Node::StretchyOp {
+                    op: op_node,
+                    over: Some(Box::new(over)),
+                    under: Some(Box::new(under)),
+                    accent: accent_attr.unwrap_or(false),
+                    accentunder: accentunder_attr.unwrap_or(false),
+                    span,
+                });
+            }
+            let over_acc = extract_over_accent(&over, accent_attr);
+            let under_acc = extract_under_accent(&under, accentunder_attr);
+            match (under_acc, over_acc) {
+                (Some((uk, us)), Some((ok, os))) => {
+                    // Apply over-accent to the original base first so dtls & topAccentAttachment
+                    // see the bare base glyph, then attach the under-accent.
+                    let inner = Node::Accent {
+                        base: Box::new(base),
+                        kind: ok,
+                        stretchy: os,
+                        span,
+                    };
+                    return Ok(Node::Accent {
+                        base: Box::new(inner),
+                        kind: uk,
+                        stretchy: us,
+                        span,
+                    });
+                }
+                (None, Some((ok, os))) => {
+                    // Apply over-accent directly to base so dtls & topAccentAttachment work,
+                    // then attach the underscript below.
+                    let limits = infer_underover_limits(&base);
+                    let accented = Node::Accent {
+                        base: Box::new(base),
+                        kind: ok,
+                        stretchy: os,
+                        span,
+                    };
+                    return Ok(Node::Scripts {
+                        base: Box::new(accented),
+                        sub: Some(Box::new(under)),
+                        sup: None,
+                        limits,
+                        accent: false,
+                        accentunder: accentunder_attr.unwrap_or(false),
+                        span,
+                    });
+                }
+                (Some((uk, us)), None) => {
+                    let limits = infer_underover_limits(&base);
+                    let accented = Node::Accent {
+                        base: Box::new(base),
+                        kind: uk,
+                        stretchy: us,
+                        span,
+                    };
+                    return Ok(Node::Scripts {
+                        base: Box::new(accented),
+                        sub: None,
+                        sup: Some(Box::new(over)),
+                        limits,
+                        accent: accent_attr.unwrap_or(false),
+                        accentunder: false,
+                        span,
+                    });
+                }
+                (None, None) => {}
+            }
             let limits = infer_underover_limits(&base);
             Ok(Node::Scripts {
                 base: Box::new(base),
-                sub: Some(Box::new(lower_element(children[1], depth + 1, diags)?)),
-                sup: Some(Box::new(lower_element(children[2], depth + 1, diags)?)),
+                sub: Some(Box::new(under)),
+                sup: Some(Box::new(over)),
                 limits,
+                accent: accent_attr.unwrap_or(false),
+                accentunder: accentunder_attr.unwrap_or(false),
                 span,
             })
         }
@@ -483,5 +611,99 @@ fn lower_row_elements(
         Ok(nodes.into_iter().next().unwrap())
     } else {
         Ok(Node::Row(nodes))
+    }
+}
+
+fn stretchy_horizontal_base(node: &Node) -> Option<OperatorNode> {
+    if let Node::Operator(op) = node {
+        if op.stretchy != Some(false) {
+            let mut chars = op.text.trim().chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if matches!(
+                    ch,
+                    '\u{2192}'
+                        | '\u{2190}'
+                        | '\u{2194}'
+                        | '\u{21D2}'
+                        | '\u{21D0}'
+                        | '\u{21D4}'
+                        | '\u{27F6}'
+                        | '\u{27F5}'
+                        | '\u{27F7}'
+                ) {
+                    return Some(op.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_under_accent(node: &Node, accentunder_attr: Option<bool>) -> Option<(AccentKind, bool)> {
+    if accentunder_attr == Some(false) {
+        return None;
+    }
+    let Node::Operator(op) = node else {
+        return None;
+    };
+    let text = op.text.trim();
+    match text {
+        "_" | "\u{0332}" | "\u{2017}" => {
+            if op.stretchy == Some(false) {
+                Some((AccentKind::UnderGlyph('_'), false))
+            } else {
+                Some((AccentKind::Underbar, true))
+            }
+        }
+        _ if accentunder_attr == Some(true) => {
+            let mut chars = text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                Some((AccentKind::UnderGlyph(ch), op.stretchy.unwrap_or(false)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_over_accent(node: &Node, accent_attr: Option<bool>) -> Option<(AccentKind, bool)> {
+    if accent_attr == Some(false) {
+        return None;
+    }
+    let Node::Operator(op) = node else {
+        return None;
+    };
+    let text = op.text.trim();
+    match text {
+        "\u{00AF}" | "\u{203E}" | "\u{0305}" => {
+            if op.stretchy == Some(false) {
+                Some((AccentKind::Glyph('\u{0304}'), false))
+            } else {
+                Some((AccentKind::Overbar, true))
+            }
+        }
+        "^" | "\u{02C6}" | "\u{0302}" => {
+            let stretchy = op.stretchy.unwrap_or(false);
+            Some((AccentKind::Glyph('\u{0302}'), stretchy))
+        }
+        "~" | "\u{02DC}" | "\u{0303}" => {
+            let stretchy = op.stretchy.unwrap_or(false);
+            Some((AccentKind::Glyph('\u{0303}'), stretchy))
+        }
+        "\u{0304}" => Some((AccentKind::Glyph('\u{0304}'), op.stretchy.unwrap_or(false))),
+        "\u{02D9}" | "\u{0307}" => Some((AccentKind::Glyph('\u{0307}'), false)),
+        "\u{2192}" | "\u{20D7}" if accent_attr == Some(true) => {
+            Some((AccentKind::Glyph('\u{20D7}'), op.stretchy.unwrap_or(false)))
+        }
+        _ if accent_attr == Some(true) => {
+            let mut chars = text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                Some((AccentKind::Glyph(ch), op.stretchy.unwrap_or(false)))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }

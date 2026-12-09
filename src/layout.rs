@@ -4,8 +4,8 @@ use crate::display::{DisplayItem, DisplayList, InkBounds, Metrics, PositionedGly
 use crate::error::{Diagnostic, Error};
 use crate::font::FontFace;
 use crate::ir::{
-    ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node, OperatorForm,
-    OperatorNode, TexAtomClass,
+    AccentKind, ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node,
+    OperatorForm, OperatorNode, TexAtomClass,
 };
 use crate::unicode_math::map_math_variant;
 
@@ -305,8 +305,20 @@ fn layout_node(
             sub,
             sup,
             limits,
+            accent,
+            accentunder,
             ..
-        } => layout_scripts(base, sub.as_deref(), sup.as_deref(), *limits, font, ctx, diags),
+        } => layout_scripts(
+            base,
+            sub.as_deref(),
+            sup.as_deref(),
+            *limits,
+            *accent,
+            *accentunder,
+            font,
+            ctx,
+            diags,
+        ),
         Node::Fenced {
             open,
             close,
@@ -345,6 +357,29 @@ fn layout_node(
             };
             layout_node(content, font, &next, diags)
         }
+        Node::Accent {
+            base,
+            kind,
+            stretchy,
+            ..
+        } => layout_accent(base, kind, *stretchy, font, ctx, diags),
+        Node::StretchyOp {
+            op,
+            over,
+            under,
+            accent,
+            accentunder,
+            ..
+        } => layout_stretchy_op(
+            op,
+            over.as_deref(),
+            under.as_deref(),
+            *accent,
+            *accentunder,
+            font,
+            ctx,
+            diags,
+        ),
     }
 }
 
@@ -490,6 +525,7 @@ fn node_tex_class(node: &Node) -> TexAtomClass {
         }),
         Node::Scripts { base, .. } => node_tex_class(base),
         Node::Fenced { .. } => TexAtomClass::Inner,
+        Node::StretchyOp { .. } => TexAtomClass::Rel,
         _ => TexAtomClass::Ord,
     }
 }
@@ -553,6 +589,8 @@ fn embellished_operator_with_ctx<'a>(
 ) -> Option<(&'a OperatorNode, LayoutContext)> {
     match node {
         Node::Operator(op) => Some((op, ctx.clone())),
+        Node::StretchyOp { op, .. } => Some((op, ctx.clone())),
+        Node::Accent { base, .. } => embellished_operator_with_ctx(base, font, ctx),
         Node::Scripts { base, .. } => embellished_operator_with_ctx(base, font, ctx),
         Node::Fraction { num, .. } => {
             let num_ctx = ctx.for_fraction_part(font, false);
@@ -937,6 +975,8 @@ fn layout_scripts(
     sub: Option<&Node>,
     sup: Option<&Node>,
     limits: LimitsMode,
+    accent: bool,
+    accentunder: bool,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
@@ -954,8 +994,18 @@ fn layout_scripts(
     let size = ctx.font_size;
 
     if use_above_below {
-        let sup_box = sup.map(|n| layout_node(n, font, &ctx.for_script(font, false), diags));
-        let sub_box = sub.map(|n| layout_node(n, font, &ctx.for_script(font, true), diags));
+        let sup_ctx = if accent {
+            ctx.cramped()
+        } else {
+            ctx.for_script(font, false)
+        };
+        let sub_ctx = if accentunder {
+            ctx.cramped()
+        } else {
+            ctx.for_script(font, true)
+        };
+        let sup_box = sup.map(|n| layout_node(n, font, &sup_ctx, diags));
+        let sub_box = sub.map(|n| layout_node(n, font, &sub_ctx, diags));
 
         let max_w = base_box
             .width
@@ -1155,18 +1205,75 @@ fn centered_single_glyph(
     b
 }
 
-fn build_vertical_assembly(
+/// Compute per-junction overlaps for a glyph assembly so each junction stays within
+/// `[min_overlap, min(prev.end_connector_length, next.start_connector_length)]`
+/// and distributes extra overlap evenly if the minimum-overlap assembly exceeds `target_em`.
+fn compute_assembly_overlaps(
+    parts: &[crate::font::AssemblyPart],
+    target_em: f32,
+    min_overlap: f32,
+) -> Vec<f32> {
+    if parts.len() <= 1 {
+        return Vec::new();
+    }
+    let mut max_overlaps = Vec::with_capacity(parts.len() - 1);
+    let mut sum_adv = parts[0].full_advance;
+    let mut sum_min_ov = 0.0_f32;
+    let mut sum_slack = 0.0_f32;
+
+    for i in 0..parts.len() - 1 {
+        let end_c = parts[i].end_connector_length;
+        let start_c = parts[i + 1].start_connector_length;
+        let max_conn = end_c.min(start_c);
+        // Some fonts (e.g. STIXTwoMath right arrow head) declare 0 start_connector_length
+        // on an end piece while the adjacent extender has positive end_connector_length.
+        // Fall back to min_overlap capped by the non-zero side so the joint doesn't gap.
+        let eff_max = if max_conn > 0.0 {
+            max_conn
+        } else {
+            min_overlap.min(end_c.max(start_c))
+        };
+        let lo = min_overlap.min(eff_max).max(0.0);
+        let hi = eff_max.max(lo);
+        max_overlaps.push((lo, hi));
+        sum_adv += parts[i + 1].full_advance;
+        sum_min_ov += lo;
+        sum_slack += hi - lo;
+    }
+
+    let max_span = sum_adv - sum_min_ov;
+    let excess = (max_span - target_em).max(0.0);
+    let ratio = if sum_slack > 1e-5 {
+        (excess / sum_slack).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    max_overlaps
+        .into_iter()
+        .map(|(lo, hi)| lo + (hi - lo) * ratio)
+        .collect()
+}
+
+fn assembly_span(parts: &[crate::font::AssemblyPart], overlaps: &[f32]) -> f32 {
+    if parts.is_empty() {
+        return 0.0;
+    }
+    let mut total = parts[0].full_advance;
+    for i in 1..parts.len() {
+        total += parts[i].full_advance - overlaps[i - 1];
+    }
+    total
+}
+
+fn choose_assembly_parts(
     asm: &crate::font::GlyphAssembly,
     target_em: f32,
-    axis: f32,
-    font: &FontFace<'_>,
-    ctx: &LayoutContext,
-) -> LayoutBox {
-    let min_overlap = font.constants().min_connector_overlap;
+    min_overlap: f32,
+) -> (Vec<crate::font::AssemblyPart>, Vec<f32>) {
     let has_extender = asm.parts.iter().any(|p| p.is_extender);
-
     let mut repeat_count: usize = 0;
-    let chosen_parts = loop {
+    loop {
         let mut seq = Vec::new();
         for p in &asm.parts {
             if p.is_extender {
@@ -1180,16 +1287,28 @@ fn build_vertical_assembly(
         if seq.is_empty() {
             seq.push(asm.parts[0]);
         }
-        let max_h = assembly_height(&seq, min_overlap);
+        let min_ovs = compute_assembly_overlaps(&seq, f32::INFINITY, min_overlap);
+        let max_h = assembly_span(&seq, &min_ovs);
         if max_h >= target_em || !has_extender || repeat_count >= 32 {
-            break seq;
+            let overlaps = compute_assembly_overlaps(&seq, target_em, min_overlap);
+            return (seq, overlaps);
         }
         repeat_count += 1;
-    };
+    }
+}
+
+fn build_vertical_assembly(
+    asm: &crate::font::GlyphAssembly,
+    target_em: f32,
+    axis: f32,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+) -> LayoutBox {
+    let min_overlap = font.constants().min_connector_overlap;
+    let (chosen_parts, overlaps) = choose_assembly_parts(asm, target_em, min_overlap);
 
     let size = ctx.font_size;
-    let total_h_em = assembly_height(&chosen_parts, min_overlap);
-    let total_h = total_h_em * size;
+    let total_h = assembly_span(&chosen_parts, &overlaps) * size;
 
     // Position parts from bottom to top, centered on math axis.
     let bottom_y = total_h * 0.5 - axis;
@@ -1212,13 +1331,7 @@ fn build_vertical_assembly(
             color: ctx.color.clone(),
         });
         if i + 1 < chosen_parts.len() {
-            let next = &chosen_parts[i + 1];
-            let max_conn = part
-                .end_connector_length
-                .min(next.start_connector_length)
-                .max(min_overlap);
-            let overlap = min_overlap.min(max_conn);
-            cur_y -= (part.full_advance - overlap) * size;
+            cur_y -= (part.full_advance - overlaps[i]) * size;
         }
     }
 
@@ -1227,20 +1340,307 @@ fn build_vertical_assembly(
     out
 }
 
-fn assembly_height(parts: &[crate::font::AssemblyPart], min_overlap: f32) -> f32 {
-    if parts.is_empty() {
-        return 0.0;
+/// Lay out a horizontally stretchy glyph using OpenType `MATH` precomposed variants or assembly.
+fn layout_horizontal_stretchy(
+    ch: char,
+    target_width: f32,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let Some(base_gid) = font.glyph_index(ch) else {
+        diags.push(Diagnostic::unsupported(
+            format!("missing horizontal stretchy glyph for '{ch}'"),
+            None,
+        ));
+        return LayoutBox::empty();
+    };
+
+    let size = ctx.font_size;
+    let target_em = target_width / size;
+
+    // 1. Try precomposed horizontal variants.
+    let variants = font.horizontal_variants(base_gid);
+    if let Some((gid, _)) = variants.iter().find(|(_, adv)| *adv >= target_em) {
+        return single_glyph_box(*gid, font, ctx);
     }
-    let mut h = parts[0].full_advance;
-    for i in 1..parts.len() {
-        let max_conn = parts[i - 1]
-            .end_connector_length
-            .min(parts[i].start_connector_length)
-            .max(min_overlap);
-        let overlap = min_overlap.min(max_conn);
-        h += parts[i].full_advance - overlap;
+
+    // 2. Try horizontal multi-part glyph assembly.
+    if let Some(asm) = font.horizontal_assembly(base_gid) {
+        if !asm.parts.is_empty() {
+            return build_horizontal_assembly(&asm, target_em, font, ctx);
+        }
     }
-    h
+
+    // 3. Fallback to largest available variant or base glyph.
+    let fallback_gid = variants.last().map(|(g, _)| *g).unwrap_or(base_gid);
+    single_glyph_box(fallback_gid, font, ctx)
+}
+
+fn single_glyph_box(gid: GlyphId, font: &FontFace<'_>, ctx: &LayoutContext) -> LayoutBox {
+    let m = font.glyph_metrics(gid, ctx.font_size);
+    let mut b = LayoutBox::empty();
+    b.width = m.advance;
+    b.ascent = m.ascent;
+    b.descent = m.descent;
+    b.italic_correction = m.italic_correction;
+    b.items.push(BoxItem::Glyph {
+        glyph_id: gid,
+        font_size: ctx.font_size,
+        x: 0.0,
+        y: 0.0,
+        color: ctx.color.clone(),
+    });
+    b
+}
+
+fn build_horizontal_assembly(
+    asm: &crate::font::GlyphAssembly,
+    target_em: f32,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+) -> LayoutBox {
+    let min_overlap = font.constants().min_connector_overlap;
+    let (chosen_parts, overlaps) = choose_assembly_parts(asm, target_em, min_overlap);
+    let size = ctx.font_size;
+
+    let mut cur_x = 0.0_f32;
+    let mut out = LayoutBox::empty();
+
+    for (i, part) in chosen_parts.iter().enumerate() {
+        let m = font.glyph_metrics(part.glyph, size);
+        out.ascent = out.ascent.max(m.ascent);
+        out.descent = out.descent.max(m.descent);
+        out.items.push(BoxItem::Glyph {
+            glyph_id: part.glyph,
+            font_size: size,
+            x: cur_x,
+            y: 0.0,
+            color: ctx.color.clone(),
+        });
+        if i + 1 < chosen_parts.len() {
+            cur_x += (part.full_advance - overlaps[i]) * size;
+        } else {
+            cur_x += part.full_advance * size;
+        }
+    }
+    out.width = cur_x;
+    out.italic_correction = asm.italic_correction * size;
+    out
+}
+
+fn single_glyph_in_box(b: &LayoutBox) -> Option<GlyphId> {
+    if b.items.len() == 1 {
+        match &b.items[0] {
+            BoxItem::Glyph { glyph_id, .. } => Some(*glyph_id),
+            BoxItem::SubBox { inner, .. } => single_glyph_in_box(inner),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn layout_accent(
+    base: &Node,
+    kind: &AccentKind,
+    stretchy: bool,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let c = font.constants();
+    let size = ctx.font_size;
+
+    match kind {
+        AccentKind::Overbar => {
+            let base_box = layout_node(base, font, &ctx.cramped(), diags);
+            let gap = c.overbar_vertical_gap * size;
+            let thick = c.overbar_rule_thickness * size;
+            let extra = c.overbar_extra_ascender * size;
+            let bar_y = -(base_box.ascent + gap + thick);
+            let w = base_box.width;
+            let mut out = LayoutBox::empty();
+            out.push_box(0.0, 0.0, base_box);
+            out.push_rect(0.0, bar_y, w, thick, ctx.color.clone());
+            out.ascent = out.ascent.max(-bar_y + extra);
+            out.width = w;
+            out
+        }
+        AccentKind::Underbar => {
+            let base_box = layout_node(base, font, ctx, diags);
+            let gap = c.underbar_vertical_gap * size;
+            let thick = c.underbar_rule_thickness * size;
+            let extra = c.underbar_extra_descender * size;
+            let bar_y = base_box.descent + gap;
+            let w = base_box.width;
+            let mut out = LayoutBox::empty();
+            out.push_box(0.0, 0.0, base_box);
+            out.push_rect(0.0, bar_y, w, thick, ctx.color.clone());
+            out.descent = out.descent.max(bar_y + thick + extra);
+            out.width = w;
+            out
+        }
+        AccentKind::UnderGlyph(ch) => {
+            let base_box = layout_node(base, font, ctx, diags);
+            let base_w = base_box.width;
+            let base_desc = base_box.descent;
+            let base_ic = base_box.italic_correction;
+
+            let accent_box = if stretchy {
+                layout_horizontal_stretchy(*ch, base_w, font, ctx, diags)
+            } else if let Some(gid) = font.glyph_index(*ch) {
+                single_glyph_box(gid, font, ctx)
+            } else {
+                diags.push(Diagnostic::unsupported(
+                    format!("missing under-accent glyph U+{:04X}", *ch as u32),
+                    None,
+                ));
+                return base_box;
+            };
+
+            let accent_x = (base_w - accent_box.width) * 0.5;
+            let gap = c.underbar_vertical_gap * size;
+            let accent_y = base_desc + gap + accent_box.ascent;
+            let left_pad = (-accent_x).max(0.0);
+            let mut out = LayoutBox::empty();
+            out.push_box(left_pad, 0.0, base_box);
+            out.push_box(left_pad + accent_x, accent_y, accent_box);
+            out.width = (left_pad + base_w).max(out.width);
+            out.italic_correction = base_ic;
+            out
+        }
+        AccentKind::Glyph(ch) => {
+            let mut base_box = layout_node(base, font, &ctx.cramped(), diags);
+            // Apply OpenType `dtls` (dotless) substitution when base is a single glyph (e.g. i, j).
+            if let Some(gid) = single_glyph_in_box(&base_box) {
+                if let Some(dotless_gid) = font.substitute_single_feature(gid, *b"dtls") {
+                    if let Some(BoxItem::Glyph { glyph_id, .. }) = base_box.items.first_mut() {
+                        *glyph_id = dotless_gid;
+                    }
+                    let dm = font.glyph_metrics(dotless_gid, size);
+                    base_box.ascent = dm.ascent;
+                    base_box.descent = dm.descent;
+                    base_box.width = dm.advance;
+                    base_box.italic_correction = dm.italic_correction;
+                }
+            }
+
+            let base_w = base_box.width;
+            let base_asc = base_box.ascent;
+            let base_ic = base_box.italic_correction;
+            let use_flattened = base_asc >= c.flattened_accent_base_height * size - 1e-3;
+
+            let accent_box = if stretchy {
+                layout_horizontal_stretchy(*ch, base_w, font, ctx, diags)
+            } else if let Some(mut gid) = font.glyph_index(*ch) {
+                if use_flattened {
+                    if let Some(flat_gid) = font.substitute_single_feature(gid, *b"flac") {
+                        gid = flat_gid;
+                    }
+                }
+                single_glyph_box(gid, font, ctx)
+            } else {
+                diags.push(Diagnostic::unsupported(
+                    format!("missing accent glyph U+{:04X}", *ch as u32),
+                    None,
+                ));
+                return base_box;
+            };
+
+            let base_attach = single_glyph_in_box(&base_box)
+                .and_then(|gid| font.top_accent_attachment(gid, size))
+                .unwrap_or(base_w * 0.5);
+            let accent_attach = single_glyph_in_box(&accent_box)
+                .and_then(|gid| font.top_accent_attachment(gid, size))
+                .unwrap_or(accent_box.width * 0.5);
+
+            let accent_x = base_attach - accent_attach;
+            let shift_up = base_asc - base_asc.min(c.accent_base_height * size);
+            // Combining accents sit at accentBaseHeight in the font; non-combining glyphs
+            // (e.g. `←` used as an over-accent) sit on the baseline and must be raised above base_asc.
+            let is_combining = matches!(*ch as u32, 0x0300..=0x036F | 0x20D0..=0x20FF);
+            let accent_y = if is_combining {
+                -shift_up
+            } else {
+                let gap = c.overbar_vertical_gap * size;
+                -(base_asc + gap + accent_box.descent)
+            };
+
+            // Compute actual ink bounds of the accent so accents whose ink fits inside
+            // [0, base_w] do not inflate the base's advance width or shift following scripts.
+            let (ink_left, ink_right) = if let Some(agid) = single_glyph_in_box(&accent_box) {
+                let am = font.glyph_metrics(agid, size);
+                (accent_x + am.x_min, accent_x + am.x_max)
+            } else {
+                (accent_x, accent_x + accent_box.width)
+            };
+
+            let left_pad = (-ink_left).max(0.0);
+            let mut out = LayoutBox::empty();
+            out.push_box(left_pad, 0.0, base_box);
+            out.push_box(left_pad + accent_x, accent_y, accent_box);
+            out.width = (left_pad + base_w).max(left_pad + ink_right);
+            out.italic_correction = base_ic;
+            out
+        }
+    }
+}
+
+fn layout_stretchy_op(
+    op: &OperatorNode,
+    over: Option<&Node>,
+    under: Option<&Node>,
+    accent: bool,
+    accentunder: bool,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let c = font.constants();
+    let size = ctx.font_size;
+    let over_ctx = if accent {
+        ctx.cramped()
+    } else {
+        ctx.for_script(font, false)
+    };
+    let under_ctx = if accentunder {
+        ctx.cramped()
+    } else {
+        ctx.for_script(font, true)
+    };
+    let over_box = over.map(|n| layout_node(n, font, &over_ctx, diags));
+    let under_box = under.map(|n| layout_node(n, font, &under_ctx, diags));
+
+    let label_w = over_box
+        .as_ref()
+        .map_or(0.0, |b| b.width)
+        .max(under_box.as_ref().map_or(0.0, |b| b.width));
+    let target_w = (label_w + 0.6 * size).max(1.2 * size);
+
+    let op_ch = op.text.trim().chars().next().unwrap_or('\u{2192}');
+    let arrow = layout_horizontal_stretchy(op_ch, target_w, font, ctx, diags);
+    let max_w = arrow.width.max(label_w);
+    let arrow_asc = arrow.ascent;
+    let arrow_desc = arrow.descent;
+
+    let mut out = LayoutBox::empty();
+    out.push_box((max_w - arrow.width) * 0.5, 0.0, arrow);
+
+    if let Some(ob) = over_box {
+        let shift = (c.stretch_stack_top_shift_up * size)
+            .max(c.stretch_stack_gap_below_min * size + ob.descent);
+        let y = -(arrow_asc + shift);
+        out.push_box((max_w - ob.width) * 0.5, y, ob);
+    }
+    if let Some(ub) = under_box {
+        let shift = (c.stretch_stack_bottom_shift_down * size)
+            .max(c.stretch_stack_gap_above_min * size + ub.ascent);
+        let y = arrow_desc + shift;
+        out.push_box((max_w - ub.width) * 0.5, y, ub);
+    }
+    out.width = max_w;
+    out
 }
 
 fn layout_table(
