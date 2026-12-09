@@ -1,20 +1,73 @@
-# Mathrax
+# Mathrax 📐
 
-**A Native Rust Mathematical Processing and OpenType MATH Typesetting Engine**
+**A Native Rust Mathematical Processing & OpenType `MATH` Typesetting Engine**
 
-Mathrax is an open-source mathematical processing and typesetting library written in Rust. Inspired by the multi-format architecture of MathJax and the native Rust typesetting ideas of projects like [RaTeX](https://github.com/erweixin/RaTeX), Mathrax owns its own Presentation IR, OpenType `MATH`-driven layout engine, and renderer-agnostic `DisplayList` output.
+[![Live Comparison](https://img.shields.io/badge/Live_Comparison-GitHub_Pages-0b6bcb?style=flat-square)](https://tortotech.github.io/mathrax/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-The long-term goal is to make mathematical content a first-class, reusable component of the Rust ecosystem—usable across SVG, GPU renderers (Vello, wgpu), rasterizers (tiny-skia), UI frameworks (egui, gpui), PDF/publishing pipelines, and WebAssembly.
+Mathrax is an open-source mathematical processing and typesetting library written in pure Rust. Inspired by the multi-format architecture of MathJax and native Rust engines like [RaTeX](https://github.com/erweixin/RaTeX), Mathrax owns its own Presentation IR, OpenType `MATH`-driven layout engine, and renderer-agnostic `DisplayList` output.
 
-## Design Goals
+👉 **Live Visual Comparison & Support Matrix:** [https://tortotech.github.io/mathrax/](https://tortotech.github.io/mathrax/)
 
-- **Native Rust:** no JavaScript runtime, browser engine, or WebView.
-- **Multi-format inputs:** Presentation MathML and LaTeX math syntax lowering into a shared Presentation IR, while preserving input-specific layout intent (e.g. MathML operator dictionary vs TeX atom spacing).
-- **OpenType `MATH`-driven layout:** font metrics, math axis, script scaling, italic corrections, and stretchy glyph variants/assemblies are read directly from real OpenType math fonts (such as STIX Two Math or Latin Modern Math) via `ttf-parser`.
-- **Renderer-agnostic `DisplayList`:** outputs positioned glyph runs (with font face IDs), filled rectangles (for fraction bars / radical vinculums), and filled paths, along with both typographic metrics (`advance_width`, `ascent`, `descent`) and `ink_bounds`.
-- **Incremental & modular:** starts as a single feature-gated crate (`mathml`, `latex`, `svg`) with clean internal boundaries.
+---
 
-## Architecture
+## ✨ Highlights
+
+- 🦀 **100% Native Rust** — No JavaScript runtime, headless browser, or WebView required.
+- 📐 **OpenType `MATH`-Driven Layout** — Reads constants, math axis, italic corrections, `flac`/`dtls` substitutions, and vertical/horizontal stretchy glyph variants & multi-part assemblies directly from real OpenType math fonts via `ttf-parser`.
+- 🔀 **Multi-Format Input** — First-class **Presentation MathML** (MathML Core + common MathML 3 elements) and **LaTeX** math syntax lowering into a shared Presentation IR, while preserving input-specific spacing rules (MathML operator dictionary vs. TeX atom spacing).
+- 🎨 **Renderer-Agnostic `DisplayList` & SVG** — Outputs positioned glyph runs, rectangles, and paths with typographic metrics (`advance_width`, `ascent`, `descent`) and `ink_bounds`, plus built-in standalone SVG (`to_svg`) and baseline-aligned SVG fragment (`to_svg_fragment`) renderers.
+- 🔤 **Bundled Font & Fallback Text Fonts** — Ships out-of-the-box with `NewCMMath-Book.otf` (matching MathJax v4's New Computer Modern Book weight), supports any custom OpenType `MATH` font (e.g. `STIXTwoMath`), and accepts optional fallback text/CJK fonts (`FontFace::from_text_slice`) for `<mtext>` / `\text{...}`.
+- 🧩 **Modular & Feature-Gated** — Clean feature flags (`mathml`, `latex`, `svg`, `bundled-font`) so you only compile what you need.
+
+---
+
+## 🚀 Quick Start
+
+Mathrax supports both one-shot rendering and a two-stage `parse` → `layout` pipeline so host applications can cache parsed formulas and re-layout them at different sizes or fonts:
+
+```rust
+use mathrax::{DisplayStyle, FontFace, MathInput, RenderOptions};
+
+// Out-of-the-box default font (NewCMMath-Book.otf):
+let font = FontFace::default_math()?;
+// Or load any custom OpenType MATH font (e.g. STIX Two Math, Latin Modern Math):
+// let font = FontFace::from_slice(custom_font_bytes, 0)?;
+
+let formula = mathrax::parse(MathInput::Latex(r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"))?;
+let options = RenderOptions {
+    font_size: 20.0,
+    display_style: DisplayStyle::Display,
+    color: Some("#111827".to_string()),
+};
+
+let display_list = mathrax::layout(&formula, &font, &options)?;
+let svg = mathrax::to_svg(&display_list, &font);
+
+// Baseline-oriented inner SVG fragment (y = 0 at baseline, no <svg> wrapper):
+let fragment = mathrax::to_svg_fragment(&display_list, &font);
+```
+
+### Using Fallback Text / CJK Fonts
+
+```rust
+use mathrax::{DisplayStyle, FontFace, MathInput, RenderOptions};
+
+let math_font = FontFace::default_math()?;
+let text_font = FontFace::from_text_slice(cjk_or_body_font_bytes, 0)?;
+
+let dl = mathrax::render_with_fallbacks(
+    MathInput::MathMl("<math><mi>E</mi><mo>=</mo><mtext>能量</mtext></math>"),
+    &math_font,
+    &[&text_font],
+    &RenderOptions::default(),
+)?;
+let svg = mathrax::to_svg_with_fonts(&dl, &[&math_font, &text_font]);
+```
+
+---
+
+## 🏗️ Architecture
 
 ```text
            Mathematical Inputs
@@ -33,8 +86,8 @@ MathML Parser                LaTeX Parser
                     |
                     v
        Context Resolution & Layout Engine  <--- OpenType MATH Font
-     (MathML op dict / TeX atom rules,          (ttf-parser: constants,
-      box model, stretchy variants & assembly)   glyph metrics & outlines)
+     (MathML op dict / TeX atom rules,          (+ optional fallback
+      box model, stretchy variants & assembly)   text/CJK fonts)
                     |
                     v
                DisplayList
@@ -42,59 +95,20 @@ MathML Parser                LaTeX Parser
                     |
      +--------------+--------------+
      |                             |
-SVG Output                 Custom Backends
-(built-in)           (Vello, tiny-skia, PDF, UI)
+SVG / SVG Fragment         Custom Backends
+   (built-in)        (Vello, tiny-skia, PDF, UI)
 ```
 
-## Public API Overview
+---
 
-Mathrax supports both one-shot rendering and a two-stage `parse` -> `layout` pipeline so host applications can cache parsed formulas and re-layout them with different fonts or sizes:
+## 📊 Compatibility & Visual Comparison
 
-```rust
-use mathrax::{FontFace, MathInput, RenderOptions, DisplayStyle};
+Mathrax maintains a single manifest ([tests/fixtures/compat.toml](tests/fixtures/compat.toml)) that drives automated dual-font regression tests, support matrices, and side-by-side visual comparisons against **MathJax v4**:
 
-// Out-of-the-box default font (New Computer Modern Math, matching MathJax v4):
-let font = FontFace::default_math()?;
-// Or switch to any custom OpenType MATH font (e.g. STIX Two Math, Latin Modern Math):
-// let font = FontFace::from_slice(custom_font_bytes, 0)?;
-
-let formula = mathrax::parse(MathInput::Latex(r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"))?;
-let options = RenderOptions {
-    font_size: 20.0,
-    display_style: DisplayStyle::Display,
-    ..Default::default()
-};
-let display_list = mathrax::layout(&formula, &font, &options)?;
-let svg = mathrax::to_svg(&display_list, &font);
-```
-
-## MVP Scope & Roadmap
-
-### Phase 1 — Core OpenType MATH Engine & Multi-Format MVP
-- OpenType `MATH` font adapter via `ttf-parser` (constants, italic correction, vertical variants & glyph assemblies, glyph outlines).
-- Presentation IR (`Formula`) with source spans, explicit styles, and input-specific operator metadata.
-- Box-model layout engine: rows, tokens (`mi`/`mn`/`mo`/`mtext`), MathML operator dictionary & TeX atom spacing (`Bin -> Ord`), fractions, radicals (with optional index), scripts (`sub`/`sup`/`subsup`), under/over & movable limits (`\sum`), vertical stretchy delimiters (precomposed variants + multi-part assembly), and basic matrices with column alignment.
-- Presentation MathML parser (`mathml` feature) and narrow LaTeX math parser (`latex` feature).
-- Renderer-agnostic `DisplayList` + built-in SVG path renderer (`svg` feature).
-- Dual-font geometric & SVG regression tests (STIX Two Math & Latin Modern Math).
-
-### Phase 2 — Broader Standards Coverage
-- Expanded Presentation MathML (MathML Core + common MathML 3 elements like `mpadded`, `menclose`, `mmultiscripts`, `mtable` row/cell alignment).
-- Expanded LaTeX math commands, accents, environments (`aligned`, `cases`, `bmatrix`, etc.).
-- Horizontal stretchy operators, MathKern, and pluggable `MathFont` trait.
-
-### Phase 3 — Accessibility & Format Conversion
-- Structural navigation and speech generation directly from the Presentation IR and preserved annotations.
-- MathML <-> LaTeX serialization with explicit lossy-mapping diagnostics.
-
-## Compatibility & Visual Comparison
-
-Mathrax maintains a single manifest ([tests/fixtures/compat.toml](tests/fixtures/compat.toml)) that drives automated regression tests, support matrices, and side-by-side visual comparisons against MathJax v4 and KaTeX:
-
-- **Interactive GitHub Pages Comparison & Support Site:** [docs/index.html](docs/index.html)
-- **MathML Support Matrix:** [docs/support-mathml.md](docs/support-mathml.md)
-- **LaTeX Support Matrix:** [docs/support-latex.md](docs/support-latex.md)
-- **Benchmark Summary:** [docs/comparison.md](docs/comparison.md)
+- 🌐 **Interactive Comparison & Support Site:** [https://tortotech.github.io/mathrax/](https://tortotech.github.io/mathrax/)
+- 📋 **MathML Support Matrix:** [docs/support-mathml.md](docs/support-mathml.md)
+- 📋 **LaTeX Support Matrix:** [docs/support-latex.md](docs/support-latex.md)
+- 📈 **Comparison Summary:** [docs/comparison.md](docs/comparison.md)
 
 To regenerate the matrices and comparison site locally:
 
@@ -103,6 +117,8 @@ cargo run --example gen_compat
 cd tools/compare && npm install && npm run build
 ```
 
-## License
+---
+
+## 📄 License
 
 MIT — see [LICENSE](LICENSE).
