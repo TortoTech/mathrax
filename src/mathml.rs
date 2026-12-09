@@ -2,8 +2,8 @@ use roxmltree::{Document, Node as XmlNode, ParsingOptions};
 
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
-    AccentKind, ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node,
-    OperatorForm, OperatorNode,
+    AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
+    MathVariant, Node, OperatorForm, OperatorNode, PaddedDim,
 };
 
 const MAX_INPUT_BYTES: usize = 256 * 1024;
@@ -85,7 +85,7 @@ fn parse_variant(s: &str) -> Option<MathVariant> {
 
 fn parse_length_em(s: &str) -> Option<f32> {
     let s = s.trim();
-    if let Some(v) = s.strip_suffix("em") {
+    let v = if let Some(v) = s.strip_suffix("em") {
         v.trim().parse::<f32>().ok()
     } else if let Some(v) = s.strip_suffix("mu") {
         v.trim().parse::<f32>().ok().map(|m| m / 18.0)
@@ -104,7 +104,8 @@ fn parse_length_em(s: &str) -> Option<f32> {
             "veryverythickmathspace" => Some(7.0 / 18.0),
             _ => None,
         }
-    }
+    }?;
+    v.is_finite().then_some(v)
 }
 
 fn parse_bool(s: &str) -> Option<bool> {
@@ -115,6 +116,76 @@ fn parse_bool(s: &str) -> Option<bool> {
         Some(false)
     } else {
         None
+    }
+}
+
+fn parse_length(s: &str) -> Option<Length> {
+    let s = s.trim();
+    let len = if let Some(v) = s.strip_suffix("em") {
+        v.trim().parse::<f32>().ok().map(Length::Em)
+    } else if let Some(v) = s.strip_suffix("mu") {
+        v.trim().parse::<f32>().ok().map(|m| Length::Em(m / 18.0))
+    } else if let Some(v) = s.strip_suffix("px") {
+        v.trim().parse::<f32>().ok().map(Length::Px)
+    } else if let Some(v) = s.strip_suffix("pt") {
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .map(|p| Length::Px(p * (96.0 / 72.0)))
+    } else if s == "0" {
+        Some(Length::Px(0.0))
+    } else {
+        parse_length_em(s).map(Length::Em)
+    }?;
+    match len {
+        Length::Em(v) | Length::Px(v) if v.is_finite() => Some(len),
+        _ => None,
+    }
+}
+
+fn parse_padded_dim(
+    attr_name: &str,
+    s: &str,
+    span: Option<Span>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<PaddedDim> {
+    let t = s.trim();
+    let parsed = if let Some(rest) = t.strip_prefix('+') {
+        parse_length(rest).map(PaddedDim::Add)
+    } else if let Some(rest) = t.strip_prefix('-') {
+        parse_length(rest).map(|len| match len {
+            Length::Em(v) => PaddedDim::Add(Length::Em(-v)),
+            Length::Px(v) => PaddedDim::Add(Length::Px(-v)),
+        })
+    } else {
+        parse_length(t).map(PaddedDim::Set)
+    };
+    if parsed.is_none() && !t.is_empty() {
+        diags.push(Diagnostic::unsupported(
+            format!("unsupported <mpadded> {attr_name} value '{t}'"),
+            span,
+        ));
+    }
+    parsed
+}
+
+fn parse_padded_offset(
+    attr_name: &str,
+    s: &str,
+    span: Option<Span>,
+    diags: &mut Vec<Diagnostic>,
+) -> Length {
+    let t = s.trim();
+    if let Some(len) = parse_length(t) {
+        len
+    } else {
+        if !t.is_empty() {
+            diags.push(Diagnostic::unsupported(
+                format!("unsupported <mpadded> {attr_name} value '{t}'"),
+                span,
+            ));
+        }
+        Length::Px(0.0)
     }
 }
 
@@ -495,6 +566,7 @@ fn lower_element(
             Ok(Node::Table {
                 rows,
                 col_aligns,
+                is_aligned: false,
                 span,
             })
         }
@@ -535,6 +607,148 @@ fn lower_element(
                 Ok(Node::Row(Vec::new()))
             }
         }
+        "mpadded" => {
+            let content = lower_row_elements(&child_elements(el), depth + 1, diags)?;
+            Ok(Node::Padded {
+                content: Box::new(content),
+                width: el
+                    .attribute("width")
+                    .and_then(|v| parse_padded_dim("width", v, span, diags)),
+                height: el
+                    .attribute("height")
+                    .and_then(|v| parse_padded_dim("height", v, span, diags)),
+                depth: el
+                    .attribute("depth")
+                    .and_then(|v| parse_padded_dim("depth", v, span, diags)),
+                lspace: el
+                    .attribute("lspace")
+                    .map(|v| parse_padded_offset("lspace", v, span, diags))
+                    .unwrap_or(Length::Px(0.0)),
+                voffset: el
+                    .attribute("voffset")
+                    .map(|v| parse_padded_offset("voffset", v, span, diags))
+                    .unwrap_or(Length::Px(0.0)),
+                span,
+            })
+        }
+        "menclose" => {
+            let content = lower_row_elements(&child_elements(el), depth + 1, diags)?;
+            let notation_attr = el.attribute("notation").unwrap_or("longdiv");
+            let mut notations = Vec::new();
+            let mut has_radical = false;
+            for tok in notation_attr.split_whitespace() {
+                match tok {
+                    "box" => notations.push(EncloseNotation::Box),
+                    "roundedbox" => {
+                        diags.push(Diagnostic::approximate(
+                            "<menclose notation='roundedbox'> rendered as rectangular box",
+                            span,
+                        ));
+                        notations.push(EncloseNotation::Box);
+                    }
+                    "top" => notations.push(EncloseNotation::Top),
+                    "bottom" => notations.push(EncloseNotation::Bottom),
+                    "left" => notations.push(EncloseNotation::Left),
+                    "right" => notations.push(EncloseNotation::Right),
+                    "horizontalstrike" => notations.push(EncloseNotation::HorizontalStrike),
+                    "updiagonalstrike" => notations.push(EncloseNotation::UpDiagonalStrike),
+                    "downdiagonalstrike" => notations.push(EncloseNotation::DownDiagonalStrike),
+                    "actuarial" => notations.push(EncloseNotation::Actuarial),
+                    "radical" => has_radical = true,
+                    other => {
+                        diags.push(Diagnostic::unsupported(
+                            format!("unsupported <menclose> notation '{other}'"),
+                            span,
+                        ));
+                    }
+                }
+            }
+            if has_radical && notations.is_empty() {
+                Ok(Node::Radical {
+                    radicand: Box::new(content),
+                    index: None,
+                    span,
+                })
+            } else {
+                let inner = if has_radical {
+                    Node::Radical {
+                        radicand: Box::new(content),
+                        index: None,
+                        span,
+                    }
+                } else {
+                    content
+                };
+                Ok(Node::Enclose {
+                    content: Box::new(inner),
+                    notations,
+                    span,
+                })
+            }
+        }
+        "mmultiscripts" => {
+            let children = child_elements(el);
+            if children.is_empty() || children[0].tag_name().name() == "mprescripts" {
+                diags.push(Diagnostic::unsupported(
+                    "malformed <mmultiscripts>: missing base child",
+                    span,
+                ));
+                return lower_row_elements(&children, depth + 1, diags);
+            }
+            // Validate <mmultiscripts> structure per MathML Core §3.4.3:
+            // at most one <mprescripts/>, and both postscripts and prescripts must have even count.
+            let prescript_positions: Vec<usize> = children[1..]
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, c)| (c.tag_name().name() == "mprescripts").then_some(idx + 1))
+                .collect();
+            let (post_slice, pre_slice) = match prescript_positions.as_slice() {
+                [] => (&children[1..], &[][..]),
+                [pos] => (&children[1..*pos], &children[*pos + 1..]),
+                _ => {
+                    diags.push(Diagnostic::unsupported(
+                        "malformed <mmultiscripts>: multiple <mprescripts/> elements",
+                        span,
+                    ));
+                    return lower_row_elements(&children, depth + 1, diags);
+                }
+            };
+            if post_slice.len() % 2 != 0 || pre_slice.len() % 2 != 0 {
+                diags.push(Diagnostic::unsupported(
+                    "malformed <mmultiscripts>: odd number of script children",
+                    span,
+                ));
+                return lower_row_elements(&children, depth + 1, diags);
+            }
+
+            let base = lower_element(children[0], depth + 1, diags)?;
+            let mut lower_pairs = |slice: &[XmlNode<'_, '_>]| -> Result<Vec<(Option<Node>, Option<Node>)>, Error> {
+                let mut pairs = Vec::with_capacity(slice.len() / 2);
+                for pair in slice.chunks_exact(2) {
+                    let sub = if pair[0].tag_name().name() == "none" {
+                        None
+                    } else {
+                        Some(lower_element(pair[0], depth + 1, diags)?)
+                    };
+                    let sup = if pair[1].tag_name().name() == "none" {
+                        None
+                    } else {
+                        Some(lower_element(pair[1], depth + 1, diags)?)
+                    };
+                    pairs.push((sub, sup));
+                }
+                Ok(pairs)
+            };
+            let postscripts = lower_pairs(post_slice)?;
+            let prescripts = lower_pairs(pre_slice)?;
+            Ok(Node::Multiscripts {
+                base: Box::new(base),
+                postscripts,
+                prescripts,
+                span,
+            })
+        }
+        "none" => Ok(Node::Row(Vec::new())),
         other => {
             diags.push(Diagnostic::unsupported(
                 format!("unsupported MathML element <{other}>"),

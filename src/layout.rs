@@ -4,8 +4,8 @@ use crate::display::{DisplayItem, DisplayList, InkBounds, Metrics, PositionedGly
 use crate::error::{Diagnostic, Error};
 use crate::font::FontFace;
 use crate::ir::{
-    AccentKind, ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node,
-    OperatorForm, OperatorNode, TexAtomClass,
+    AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
+    MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, TexAtomClass,
 };
 use crate::unicode_math::map_math_variant;
 
@@ -117,6 +117,14 @@ enum BoxItem {
         height: f32,
         color: Option<String>,
     },
+    DiagonalLine {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        thickness: f32,
+        color: Option<String>,
+    },
     SubBox {
         x: f32,
         y: f32,
@@ -182,18 +190,72 @@ pub fn layout(
 
     let mut items = Vec::new();
     let mut ink = InkBounds::empty();
-    flatten_box(&root_box, 0.0, 0.0, font, &mut items, &mut ink);
+    flatten_box(&root_box, 0.0, 0.0, font, &mut items, &mut ink)?;
+
+    let metrics = Metrics {
+        advance_width: root_box.width,
+        ascent: root_box.ascent,
+        descent: root_box.descent,
+    };
+    let ink_bounds = ink.normalized();
+    validate_finite_layout(&metrics, &ink_bounds, &items)?;
 
     Ok(DisplayList {
-        metrics: Metrics {
-            advance_width: root_box.width,
-            ascent: root_box.ascent,
-            descent: root_box.descent,
-        },
-        ink_bounds: ink.normalized(),
+        metrics,
+        ink_bounds,
         items,
         diagnostics,
     })
+}
+
+fn validate_finite_layout(
+    metrics: &Metrics,
+    ink: &InkBounds,
+    items: &[DisplayItem],
+) -> Result<(), Error> {
+    let min_x = ink.min_x.min(0.0);
+    let min_y = ink.min_y.min(-metrics.ascent);
+    let max_x = ink.max_x.max(metrics.advance_width);
+    let max_y = ink.max_y.max(metrics.descent);
+    let span_ok = metrics.advance_width.is_finite()
+        && metrics.ascent.is_finite()
+        && metrics.descent.is_finite()
+        && (metrics.ascent + metrics.descent).is_finite()
+        && min_x.is_finite()
+        && min_y.is_finite()
+        && max_x.is_finite()
+        && max_y.is_finite()
+        && (max_x - min_x).is_finite()
+        && (max_y - min_y).is_finite();
+    if !span_ok {
+        return Err(Error::ResourceLimitExceeded(
+            "layout dimensions overflow finite range".to_string(),
+        ));
+    }
+    for item in items {
+        let ok = match item {
+            DisplayItem::GlyphRun {
+                font_size, glyphs, ..
+            } => {
+                font_size.is_finite()
+                    && glyphs.iter().all(|g| g.x.is_finite() && g.y.is_finite())
+            }
+            DisplayItem::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite(),
+            DisplayItem::Path { d, .. } => !d.contains("NaN") && !d.contains("inf"),
+        };
+        if !ok {
+            return Err(Error::ResourceLimitExceeded(
+                "layout coordinates overflow finite range".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn flatten_box(
@@ -203,7 +265,7 @@ fn flatten_box(
     font: &FontFace<'_>,
     out: &mut Vec<DisplayItem>,
     ink: &mut InkBounds,
-) {
+) -> Result<(), Error> {
     for item in &b.items {
         match item {
             BoxItem::Glyph {
@@ -263,11 +325,59 @@ fn flatten_box(
                     color: color.clone(),
                 });
             }
+            BoxItem::DiagonalLine {
+                x1,
+                y1,
+                x2,
+                y2,
+                thickness,
+                color,
+            } => {
+                let ax = ox + x1;
+                let ay = oy + y1;
+                let bx = ox + x2;
+                let by = oy + y2;
+                let dx = bx - ax;
+                let dy = by - ay;
+                let len = dx.hypot(dy).max(1e-4);
+                let nx = -dy / len * (thickness * 0.5);
+                let ny = dx / len * (thickness * 0.5);
+                let pts = [
+                    ax + nx,
+                    ay + ny,
+                    bx + nx,
+                    by + ny,
+                    bx - nx,
+                    by - ny,
+                    ax - nx,
+                    ay - ny,
+                ];
+                if !pts.iter().all(|v| v.is_finite()) {
+                    return Err(Error::ResourceLimitExceeded(
+                        "diagonal line coordinates overflow finite range".to_string(),
+                    ));
+                }
+                let d = format!(
+                    "M{:.3} {:.3}L{:.3} {:.3}L{:.3} {:.3}L{:.3} {:.3}Z",
+                    pts[0], pts[1], pts[2], pts[3], pts[4], pts[5], pts[6], pts[7]
+                );
+                ink.include_rect(
+                    ax.min(bx) - thickness * 0.5,
+                    ay.min(by) - thickness * 0.5,
+                    ax.max(bx) + thickness * 0.5,
+                    ay.max(by) + thickness * 0.5,
+                );
+                out.push(DisplayItem::Path {
+                    d,
+                    color: color.clone(),
+                });
+            }
             BoxItem::SubBox { x, y, inner } => {
-                flatten_box(inner, ox + x, oy + y, font, out, ink);
+                flatten_box(inner, ox + x, oy + y, font, out, ink)?;
             }
         }
     }
+    Ok(())
 }
 
 fn layout_node(
@@ -326,8 +436,11 @@ fn layout_node(
             ..
         } => layout_fenced(open.as_deref(), close.as_deref(), content, font, ctx, diags),
         Node::Table {
-            rows, col_aligns, ..
-        } => layout_table(rows, col_aligns, font, ctx, diags),
+            rows,
+            col_aligns,
+            is_aligned,
+            ..
+        } => layout_table(rows, col_aligns, *is_aligned, font, ctx, diags),
         Node::Space { width_em, .. } => LayoutBox {
             width: *width_em * ctx.font_size,
             ..LayoutBox::empty()
@@ -380,6 +493,36 @@ fn layout_node(
             ctx,
             diags,
         ),
+        Node::Enclose {
+            content,
+            notations,
+            ..
+        } => layout_enclose(content, notations, font, ctx, diags),
+        Node::Padded {
+            content,
+            width,
+            height,
+            depth,
+            lspace,
+            voffset,
+            ..
+        } => layout_padded(
+            content,
+            *width,
+            *height,
+            *depth,
+            *lspace,
+            *voffset,
+            font,
+            ctx,
+            diags,
+        ),
+        Node::Multiscripts {
+            base,
+            postscripts,
+            prescripts,
+            ..
+        } => layout_multiscripts(base, postscripts, prescripts, font, ctx, diags),
     }
 }
 
@@ -576,6 +719,7 @@ fn is_space_like(node: &Node) -> bool {
         // Per MathML Core: <mspace> and all <mtext> are space-like; <mphantom> depends on its content.
         Node::Space { .. } | Node::Text { .. } => true,
         Node::Phantom { content, .. } => is_space_like(content),
+        Node::Padded { content, .. } => is_space_like(content),
         Node::Styled { content, .. } => is_space_like(content),
         Node::Row(children) => children.iter().all(is_space_like),
         _ => false,
@@ -597,6 +741,8 @@ fn embellished_operator_with_ctx<'a>(
             embellished_operator_with_ctx(num, font, &num_ctx)
         }
         Node::Phantom { content, .. } => embellished_operator_with_ctx(content, font, ctx),
+        Node::Padded { content, .. } => embellished_operator_with_ctx(content, font, ctx),
+        Node::Multiscripts { base, .. } => embellished_operator_with_ctx(base, font, ctx),
         Node::Styled {
             content,
             display_style,
@@ -1646,6 +1792,7 @@ fn layout_stretchy_op(
 fn layout_table(
     rows: &[Vec<Node>],
     col_aligns: &[ColumnAlign],
+    is_aligned: bool,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
@@ -1654,7 +1801,11 @@ fn layout_table(
         return LayoutBox::empty();
     }
     let cell_ctx = LayoutContext {
-        display_style: DisplayStyle::Inline,
+        display_style: if is_aligned {
+            DisplayStyle::Display
+        } else {
+            DisplayStyle::Inline
+        },
         ..ctx.clone()
     };
     let num_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -1666,7 +1817,21 @@ fn layout_table(
     for (r_idx, row) in rows.iter().enumerate() {
         let mut laid_cells = Vec::with_capacity(row.len());
         for (c_idx, cell) in row.iter().enumerate() {
-            let cb = layout_node(cell, font, &cell_ctx, diags);
+            let cb = if is_aligned && c_idx % 2 == 1 {
+                // Prepend an implicit empty Ord so `&=` and `&+` receive TeX relation/binary spacing.
+                let wrapped = match cell {
+                    Node::Row(items) => {
+                        let mut v = Vec::with_capacity(items.len() + 1);
+                        v.push(Node::Row(Vec::new()));
+                        v.extend(items.iter().cloned());
+                        Node::Row(v)
+                    }
+                    other => Node::Row(vec![Node::Row(Vec::new()), other.clone()]),
+                };
+                layout_node(&wrapped, font, &cell_ctx, diags)
+            } else {
+                layout_node(cell, font, &cell_ctx, diags)
+            };
             col_widths[c_idx] = col_widths[c_idx].max(cb.width);
             row_ascents[r_idx] = row_ascents[r_idx].max(cb.ascent.max(ctx.font_size * 0.7));
             row_descents[r_idx] = row_descents[r_idx].max(cb.descent.max(ctx.font_size * 0.25));
@@ -1675,7 +1840,20 @@ fn layout_table(
         laid_rows.push(laid_cells);
     }
 
-    let col_gap = 0.8 * ctx.font_size;
+    let col_gap_after = |c_idx: usize| -> f32 {
+        if c_idx + 1 >= num_cols {
+            0.0
+        } else if is_aligned {
+            // Alternating r/l pairs: 0 gap within a pair (even -> odd), 1em between pairs.
+            if c_idx % 2 == 0 {
+                0.0
+            } else {
+                1.0 * ctx.font_size
+            }
+        } else {
+            0.8 * ctx.font_size
+        }
+    };
     let row_gap = 0.35 * ctx.font_size;
     let total_h: f32 = (0..rows.len())
         .map(|i| row_ascents[i] + row_descents[i])
@@ -1690,20 +1868,332 @@ fn layout_table(
         let baseline_y = cur_y + row_ascents[r_idx];
         let mut cur_x = 0.0_f32;
         for (c_idx, cb) in cells.into_iter().enumerate() {
-            let align = col_aligns.get(c_idx).copied().unwrap_or(ColumnAlign::Center);
+            let align = if is_aligned {
+                if c_idx % 2 == 0 {
+                    ColumnAlign::Right
+                } else {
+                    ColumnAlign::Left
+                }
+            } else {
+                col_aligns.get(c_idx).copied().unwrap_or(ColumnAlign::Center)
+            };
             let cell_x = match align {
                 ColumnAlign::Left => cur_x,
                 ColumnAlign::Center => cur_x + (col_widths[c_idx] - cb.width) * 0.5,
                 ColumnAlign::Right => cur_x + (col_widths[c_idx] - cb.width),
             };
             out.push_box(cell_x, baseline_y, cb);
-            cur_x += col_widths[c_idx] + col_gap;
+            cur_x += col_widths[c_idx] + col_gap_after(c_idx);
         }
         cur_y += row_ascents[r_idx] + row_descents[r_idx] + row_gap;
     }
 
-    let total_w: f32 =
-        col_widths.iter().sum::<f32>() + col_gap * num_cols.saturating_sub(1) as f32;
+    let total_w: f32 = col_widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| w + col_gap_after(i))
+        .sum();
     out.width = total_w;
+    out
+}
+
+fn layout_enclose(
+    content: &Node,
+    notations: &[EncloseNotation],
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let inner = layout_node(content, font, ctx, diags);
+    if notations.is_empty() {
+        return inner;
+    }
+    let size = ctx.font_size;
+    let t = (font.constants().fraction_rule_thickness * size).max(0.5);
+    let pad = 0.2 * size;
+
+    let has_left = notations
+        .iter()
+        .any(|n| matches!(n, EncloseNotation::Box | EncloseNotation::Left));
+    let has_right = notations.iter().any(|n| {
+        matches!(
+            n,
+            EncloseNotation::Box | EncloseNotation::Right | EncloseNotation::Actuarial
+        )
+    });
+    let has_top = notations.iter().any(|n| {
+        matches!(
+            n,
+            EncloseNotation::Box | EncloseNotation::Top | EncloseNotation::Actuarial
+        )
+    });
+    let has_bottom = notations
+        .iter()
+        .any(|n| matches!(n, EncloseNotation::Box | EncloseNotation::Bottom));
+
+    let left_pad = if has_left { pad + t } else { 0.0 };
+    let right_pad = if has_right { pad + t } else { 0.0 };
+    let top_pad = if has_top { pad + t } else { 0.0 };
+    let bottom_pad = if has_bottom { pad + t } else { 0.0 };
+
+    let total_w = left_pad + inner.width + right_pad;
+    let total_asc = inner.ascent + top_pad;
+    let total_desc = inner.descent + bottom_pad;
+
+    let mut out = LayoutBox::empty();
+    out.push_box(left_pad, 0.0, inner);
+
+    if has_top {
+        out.push_rect(0.0, -total_asc, total_w, t, ctx.color.clone());
+    }
+    if has_bottom {
+        out.push_rect(0.0, total_desc - t, total_w, t, ctx.color.clone());
+    }
+    if has_left {
+        out.push_rect(0.0, -total_asc, t, total_asc + total_desc, ctx.color.clone());
+    }
+    if has_right {
+        out.push_rect(
+            total_w - t,
+            -total_asc,
+            t,
+            total_asc + total_desc,
+            ctx.color.clone(),
+        );
+    }
+
+    for n in notations {
+        match n {
+            EncloseNotation::HorizontalStrike => {
+                let y = (total_desc - total_asc) * 0.5 - t * 0.5;
+                out.push_rect(0.0, y, total_w, t, ctx.color.clone());
+            }
+            EncloseNotation::UpDiagonalStrike => {
+                out.items.push(BoxItem::DiagonalLine {
+                    x1: 0.0,
+                    y1: total_desc,
+                    x2: total_w,
+                    y2: -total_asc,
+                    thickness: t,
+                    color: ctx.color.clone(),
+                });
+            }
+            EncloseNotation::DownDiagonalStrike => {
+                out.items.push(BoxItem::DiagonalLine {
+                    x1: 0.0,
+                    y1: -total_asc,
+                    x2: total_w,
+                    y2: total_desc,
+                    thickness: t,
+                    color: ctx.color.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    out.width = total_w;
+    out.ascent = total_asc;
+    out.descent = total_desc;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_padded(
+    content: &Node,
+    width: Option<PaddedDim>,
+    height: Option<PaddedDim>,
+    depth: Option<PaddedDim>,
+    lspace: Length,
+    voffset: Length,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let inner = layout_node(content, font, ctx, diags);
+    let size = ctx.font_size;
+    let mut resolve_dim = |name: &str, dim: Option<PaddedDim>, base: f32| -> f32 {
+        match dim {
+            Some(PaddedDim::Set(v)) => {
+                let px = v.to_px(size);
+                if px.is_finite() {
+                    px.max(0.0)
+                } else {
+                    diags.push(Diagnostic::unsupported(
+                        format!("non-finite <mpadded> {name} value"),
+                        None,
+                    ));
+                    base
+                }
+            }
+            Some(PaddedDim::Add(dv)) => {
+                let sum = base + dv.to_px(size);
+                if sum.is_finite() {
+                    sum.max(0.0)
+                } else {
+                    diags.push(Diagnostic::unsupported(
+                        format!("non-finite <mpadded> {name} value"),
+                        None,
+                    ));
+                    base
+                }
+            }
+            None => base,
+        }
+    };
+    let target_w = resolve_dim("width", width, inner.width);
+    let target_asc = resolve_dim("height", height, inner.ascent);
+    let target_desc = resolve_dim("depth", depth, inner.descent);
+
+    let lspace_raw = lspace.to_px(size);
+    let lspace_px = if lspace_raw.is_finite() {
+        lspace_raw
+    } else {
+        diags.push(Diagnostic::unsupported(
+            "non-finite <mpadded> lspace value",
+            None,
+        ));
+        0.0
+    };
+    let voffset_raw = voffset.to_px(size);
+    let voffset_px = if voffset_raw.is_finite() {
+        voffset_raw
+    } else {
+        diags.push(Diagnostic::unsupported(
+            "non-finite <mpadded> voffset value",
+            None,
+        ));
+        0.0
+    };
+
+    let mut out = LayoutBox::empty();
+    out.push_box(lspace_px, -voffset_px, inner);
+    out.width = target_w;
+    out.ascent = target_asc;
+    out.descent = target_desc;
+    out
+}
+
+fn layout_multiscripts(
+    base: &Node,
+    postscripts: &[(Option<Node>, Option<Node>)],
+    prescripts: &[(Option<Node>, Option<Node>)],
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let base_box = layout_node(base, font, ctx, diags);
+    let c = font.constants();
+    let size = ctx.font_size;
+    let sup_ctx = ctx.for_script(font, false);
+    let sub_ctx = ctx.for_script(font, true);
+    let space_after = c.space_after_script * size;
+
+    let base_asc = base_box.ascent;
+    let base_desc = base_box.descent;
+    let base_ic = base_box.italic_correction;
+
+    // Lay out all prescript and postscript pairs first so we can compute a single
+    // shared subscript baseline and a single shared superscript baseline (MathML Core §3.4.3).
+    let laid_pre: Vec<(Option<LayoutBox>, Option<LayoutBox>)> = prescripts
+        .iter()
+        .map(|(sub, sup)| {
+            (
+                sub.as_ref().map(|n| layout_node(n, font, &sub_ctx, diags)),
+                sup.as_ref().map(|n| layout_node(n, font, &sup_ctx, diags)),
+            )
+        })
+        .collect();
+    let laid_post: Vec<(Option<LayoutBox>, Option<LayoutBox>)> = postscripts
+        .iter()
+        .map(|(sub, sup)| {
+            (
+                sub.as_ref().map(|n| layout_node(n, font, &sub_ctx, diags)),
+                sup.as_ref().map(|n| layout_node(n, font, &sup_ctx, diags)),
+            )
+        })
+        .collect();
+
+    let mut sup_shift = 0.0_f32;
+    let mut sub_shift = 0.0_f32;
+
+    for (sub_b, sup_b) in laid_pre.iter().chain(laid_post.iter()) {
+        let mut pair_sup = if let Some(sp) = sup_b {
+            let min_shift = if ctx.cramped {
+                c.superscript_shift_up_cramped
+            } else {
+                c.superscript_shift_up
+            } * size;
+            let from_base = base_asc - c.superscript_baseline_drop_max * size;
+            let from_min = c.superscript_bottom_min * size + sp.descent;
+            min_shift.max(from_base).max(from_min)
+        } else {
+            0.0
+        };
+        let mut pair_sub = if let Some(sb) = sub_b {
+            let min_shift = c.subscript_shift_down * size;
+            let from_base = base_desc + c.subscript_baseline_drop_min * size;
+            let from_max = sb.ascent - c.subscript_top_max * size;
+            min_shift.max(from_base).max(from_max)
+        } else {
+            0.0
+        };
+        if let (Some(sp), Some(sb)) = (sup_b, sub_b) {
+            let gap = (pair_sup - sp.descent) - (sb.ascent - pair_sub);
+            let min_gap = c.sub_superscript_gap_min * size;
+            if gap < min_gap {
+                let needed = min_gap - gap;
+                let max_sup_bot = c.superscript_bottom_max_with_subscript * size;
+                let sup_bot = pair_sup - sp.descent;
+                let can_raise = (max_sup_bot - sup_bot).max(0.0);
+                let raise = needed.min(can_raise);
+                pair_sup += raise;
+                pair_sub += needed - raise;
+            }
+        }
+        sup_shift = sup_shift.max(pair_sup);
+        sub_shift = sub_shift.max(pair_sub);
+    }
+
+    let mut out = LayoutBox::empty();
+    let mut cursor_x = 0.0_f32;
+
+    // Prescripts (right-aligned within each column).
+    for (sub_b, sup_b) in laid_pre {
+        let col_w = sub_b
+            .as_ref()
+            .map_or(0.0, |b| b.width)
+            .max(sup_b.as_ref().map_or(0.0, |b| b.width));
+        if let Some(sb) = sub_b {
+            out.push_box(cursor_x + (col_w - sb.width), sub_shift, sb);
+        }
+        if let Some(sp) = sup_b {
+            out.push_box(cursor_x + (col_w - sp.width), -sup_shift, sp);
+        }
+        cursor_x += col_w + space_after;
+    }
+
+    // Base.
+    let base_w = base_box.width;
+    out.push_box(cursor_x, 0.0, base_box);
+    cursor_x += base_w;
+
+    // Postscripts (left-aligned within each column).
+    for (idx, (sub_b, sup_b)) in laid_post.into_iter().enumerate() {
+        let ic = if idx == 0 { base_ic } else { 0.0 };
+        let col_w = sub_b
+            .as_ref()
+            .map_or(0.0, |b| b.width)
+            .max(sup_b.as_ref().map_or(0.0, |b| b.width + ic));
+        if let Some(sb) = sub_b {
+            out.push_box(cursor_x, sub_shift, sb);
+        }
+        if let Some(sp) = sup_b {
+            out.push_box(cursor_x + ic, -sup_shift, sp);
+        }
+        cursor_x += col_w + space_after;
+    }
+
+    out.width = cursor_x;
     out
 }

@@ -72,6 +72,45 @@ pub(crate) enum ColumnAlign {
     Right,
 }
 
+/// Enclosure notation for `<menclose>` and LaTeX `\boxed` / `\cancel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EncloseNotation {
+    Box,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    HorizontalStrike,
+    UpDiagonalStrike,
+    DownDiagonalStrike,
+    Actuarial,
+}
+
+/// Length with preserved unit so absolute units (px/pt) do not scale with font size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Length {
+    Em(f32),
+    Px(f32),
+}
+
+impl Length {
+    pub fn to_px(self, font_size: f32) -> f32 {
+        match self {
+            Length::Em(v) => v * font_size,
+            Length::Px(v) => v,
+        }
+    }
+}
+
+/// Signed or absolute dimension adjustment for `<mpadded>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PaddedDim {
+    /// Absolute target length.
+    Set(Length),
+    /// Relative delta (e.g. `+0.5em`, `-4px`).
+    Add(Length),
+}
+
 /// Kind of accent or bar applied to a base expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AccentKind {
@@ -165,6 +204,7 @@ pub(crate) enum Node {
     Table {
         rows: Vec<Vec<Node>>,
         col_aligns: Vec<ColumnAlign>,
+        is_aligned: bool,
         span: Option<Span>,
     },
     Space {
@@ -194,6 +234,26 @@ pub(crate) enum Node {
         under: Option<Box<Node>>,
         accent: bool,
         accentunder: bool,
+        span: Option<Span>,
+    },
+    Enclose {
+        content: Box<Node>,
+        notations: Vec<EncloseNotation>,
+        span: Option<Span>,
+    },
+    Padded {
+        content: Box<Node>,
+        width: Option<PaddedDim>,
+        height: Option<PaddedDim>,
+        depth: Option<PaddedDim>,
+        lspace: Length,
+        voffset: Length,
+        span: Option<Span>,
+    },
+    Multiscripts {
+        base: Box<Node>,
+        postscripts: Vec<(Option<Node>, Option<Node>)>,
+        prescripts: Vec<(Option<Node>, Option<Node>)>,
         span: Option<Span>,
     },
 }

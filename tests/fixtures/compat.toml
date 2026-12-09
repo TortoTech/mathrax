@@ -85,9 +85,25 @@ notes = "Supports displaystyle, mathvariant, mathcolor, horizontal mspace, mphan
 id = "mml.mpadded"
 format = "mathml"
 category = "Style & Spacing"
-syntax = "<mpadded>, <menclose>, <mmultiscripts>"
-status = "unsupported"
-notes = "Emits an Unsupported diagnostic and falls back to laying out children."
+syntax = "<mpadded width height depth lspace voffset>"
+status = "supported"
+notes = "Supports absolute/relative em/px/pt dimensions and offsets; unsupported MathML 3 pseudo-units emit a diagnostic."
+
+[[features]]
+id = "mml.mmultiscripts"
+format = "mathml"
+category = "Scripts & Limits"
+syntax = "<mmultiscripts>, <mprescripts/>, <none/>"
+status = "supported"
+notes = "Shared subscript/superscript baselines across pre/postscript pairs; malformed structures fall back to mrow with a diagnostic."
+
+[[features]]
+id = "mml.menclose"
+format = "mathml"
+category = "Style & Spacing"
+syntax = "<menclose notation=\"box|top|bottom|left|right|...strike|actuarial|radical\">"
+status = "supported"
+notes = "Supports box, borders, horizontal/diagonal strikes, actuarial, and radical; roundedbox emits an Approximate diagnostic."
 
 [[features]]
 id = "mml.content"
@@ -125,9 +141,9 @@ notes = "Display-style largeop variants and movable limits; \\limits/\\nolimits 
 id = "tex.delimiters"
 format = "latex"
 category = "Delimiters & Matrices"
-syntax = "\\left...\\right, pmatrix, bmatrix, matrix, array{lcr}"
+syntax = "\\left...\\right, pmatrix, bmatrix, Bmatrix, vmatrix, Vmatrix, cases, aligned, \\binom, \\substack, array{lcr}"
 status = "supported"
-notes = "Vertical stretchy delimiters (variants + assembly) and column-aligned matrices."
+notes = "Vertical stretchy delimiters (variants + assembly), piecewise cases, display-style aligned equations (align omits auto-numbering), binomials, substack, and column-aligned matrices."
 
 [[features]]
 id = "tex.accents"
@@ -396,6 +412,56 @@ visual = true
 expect_rects = 0
 
 [[cases]]
+id = "cases_binom_latex"
+title = "Piecewise Cases & Binomial"
+format = "latex"
+display = "display"
+input = "\\binom{n}{k} = \\begin{cases} 1 & k = 0 \\\\ \\frac{n!}{k!(n-k)!} & 0 < k \\le n \\end{cases}"
+features = ["tex.delimiters", "tex.frac_sqrt"]
+visual = true
+expect_rects = 1
+
+[[cases]]
+id = "cases_binom_mathml"
+title = "Piecewise Cases & Binomial"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mrow><mo>(</mo><mfrac linethickness=\"0\"><mi>n</mi><mi>k</mi></mfrac><mo>)</mo></mrow><mo>=</mo><mfenced open=\"{\" close=\"\"><mtable columnalign=\"left left\"><mtr><mtd><mn>1</mn></mtd><mtd><mi>k</mi><mo>=</mo><mn>0</mn></mtd></mtr><mtr><mtd><mfrac><mrow><mi>n</mi><mo>!</mo></mrow><mrow><mi>k</mi><mo>!</mo><mo>(</mo><mi>n</mi><mo>&#x2212;</mo><mi>k</mi><mo>)</mo><mo>!</mo></mrow></mfrac></mtd><mtd><mn>0</mn><mo>&lt;</mo><mi>k</mi><mo>&#x2264;</mo><mi>n</mi></mtd></mtr></mtable></mfenced></math>"
+features = ["mml.fences", "mml.mfrac", "mml.mtable"]
+visual = true
+expect_rects = 1
+
+[[cases]]
+id = "boxed_enclose_latex"
+title = "Boxed & Enclosed Expressions"
+format = "latex"
+display = "display"
+input = "\\boxed{E = mc^2} + \\cancel{x}"
+features = ["tex.basic", "tex.scripts_limits"]
+visual = true
+expect_rects = 4
+
+[[cases]]
+id = "boxed_enclose_mathml"
+title = "Boxed & Enclosed Expressions"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><menclose notation=\"box\"><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></menclose><mo>+</mo><mmultiscripts><mi>X</mi><mi>a</mi><mi>b</mi><mprescripts/><mn>1</mn><mn>2</mn></mmultiscripts></math>"
+features = ["mml.menclose", "mml.mmultiscripts", "mml.scripts"]
+visual = true
+expect_rects = 4
+
+[[cases]]
+id = "mpadded_mathml"
+title = "Padded Box"
+format = "mathml"
+display = "inline"
+input = "<math><mpadded width=\"+0.5em\" lspace=\"0.25em\"><mi>x</mi></mpadded></math>"
+features = ["mml.mpadded"]
+visual = false
+expect_rects = 0
+
+[[cases]]
 id = "mfenced_custom_mathml"
 title = "Custom Fenced Delimiters"
 format = "mathml"
@@ -420,7 +486,7 @@ id = "unsupported_menclose_mathml"
 title = "Unsupported Element Diagnostic"
 format = "mathml"
 display = "inline"
-input = "<math><menclose notation=\"box\"><mi>x</mi></menclose></math>"
-features = ["mml.mpadded"]
+input = "<math><maction actiontype=\"toggle\"><mi>x</mi></maction></math>"
+features = ["mml.tokens"]
 visual = false
 expect_diagnostics = 1

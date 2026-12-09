@@ -1,7 +1,7 @@
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
-    AccentKind, ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node,
-    OperatorNode, TexAtomClass,
+    AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, LimitsMode,
+    MathVariant, Node, OperatorNode, TexAtomClass,
 };
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -49,6 +49,15 @@ impl<'a> Parser<'a> {
         Some(ch)
     }
 
+    fn starts_with_end_cmd(&self) -> bool {
+        let rest = self.rest();
+        if let Some(after) = rest.strip_prefix("\\end") {
+            !after.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        } else {
+            false
+        }
+    }
+
     fn skip_ws(&mut self) {
         while let Some(c) = self.peek() {
             if c.is_whitespace() {
@@ -83,8 +92,11 @@ impl<'a> Parser<'a> {
             if stop == Some("cell")
                 && (ch == '&'
                     || self.rest().starts_with("\\\\")
-                    || self.rest().starts_with("\\end{"))
+                    || self.starts_with_end_cmd())
             {
+                break;
+            }
+            if stop == Some("substack") && (ch == '}' || self.rest().starts_with("\\\\")) {
                 break;
             }
             nodes.push(self.parse_scripted(depth)?);
@@ -314,6 +326,84 @@ impl<'a> Parser<'a> {
                     den: Box::new(den),
                     line_thickness_em: None,
                     span,
+                })
+            }
+            "binom" => {
+                let num = self.parse_arg(depth + 1)?;
+                let den = self.parse_arg(depth + 1)?;
+                let frac = Node::Fraction {
+                    num: Box::new(num),
+                    den: Box::new(den),
+                    line_thickness_em: Some(0.0),
+                    span,
+                };
+                Ok(Node::Fenced {
+                    open: Some("(".to_string()),
+                    close: Some(")".to_string()),
+                    content: Box::new(frac),
+                    span,
+                })
+            }
+            "boxed" => {
+                let content = self.parse_arg(depth + 1)?;
+                let styled = Node::Styled {
+                    content: Box::new(content),
+                    display_style: Some(DisplayStyle::Display),
+                    variant: None,
+                    color: None,
+                    span,
+                };
+                Ok(Node::Enclose {
+                    content: Box::new(styled),
+                    notations: vec![EncloseNotation::Box],
+                    span,
+                })
+            }
+            "cancel" => {
+                let content = self.parse_arg(depth + 1)?;
+                Ok(Node::Enclose {
+                    content: Box::new(content),
+                    notations: vec![EncloseNotation::UpDiagonalStrike],
+                    span,
+                })
+            }
+            "substack" => {
+                self.skip_ws();
+                if self.peek() != Some('{') {
+                    return Err(Error::ParseError {
+                        message: "\\substack requires '{...}'".to_string(),
+                        span,
+                    });
+                }
+                self.bump(); // consume '{'
+                let mut rows = Vec::new();
+                loop {
+                    let row_node = self.parse_sequence(depth + 1, Some("substack"))?;
+                    self.skip_ws();
+                    if self.rest().starts_with("\\\\") {
+                        self.pos += 2;
+                        rows.push(vec![row_node]);
+                        self.skip_ws();
+                        if self.peek() == Some('}') {
+                            self.bump();
+                            break;
+                        }
+                    } else if self.peek() == Some('}') {
+                        self.bump();
+                        rows.push(vec![row_node]);
+                        break;
+                    } else {
+                        return Err(Error::ParseError {
+                            message: "unclosed '{' in \\substack".to_string(),
+                            span: Some(Span::new(start, self.pos)),
+                        });
+                    }
+                }
+                Ok(Node::Table {
+                    rows,
+                    col_aligns: vec![ColumnAlign::Center],
+                    is_aligned: false,
+                    span: Some(Span::new(start, self.pos)),
                 })
             }
             "sqrt" => {
@@ -604,6 +694,7 @@ impl<'a> Parser<'a> {
 
     fn parse_environment(&mut self, depth: usize, start: usize) -> Result<Node, Error> {
         let env = self.parse_raw_braced()?;
+        let is_aligned = matches!(env.as_str(), "aligned" | "align" | "align*");
         let col_aligns = if env == "array" {
             let spec = self.parse_raw_braced()?;
             spec.chars()
@@ -614,6 +705,8 @@ impl<'a> Parser<'a> {
                     _ => None,
                 })
                 .collect()
+        } else if env == "cases" {
+            vec![ColumnAlign::Left, ColumnAlign::Left]
         } else {
             Vec::new()
         };
@@ -629,14 +722,38 @@ impl<'a> Parser<'a> {
             } else if self.rest().starts_with("\\\\") {
                 self.pos += 2;
                 rows.push(std::mem::take(&mut current_row));
-            } else if self.rest().starts_with("\\end{") {
+                self.skip_ws();
+                if self.starts_with_end_cmd() {
+                    self.pos += "\\end".len();
+                    let end_env = self.parse_raw_braced()?;
+                    if end_env != env {
+                        return Err(Error::ParseError {
+                            message: format!(
+                                "mismatched environment: \\begin{{{env}}} closed by \\end{{{end_env}}}"
+                            ),
+                            span: Some(Span::new(start, self.pos)),
+                        });
+                    }
+                    break;
+                }
+            } else if self.starts_with_end_cmd() {
                 self.pos += "\\end".len();
-                let _ = self.parse_raw_braced()?;
+                let end_env = self.parse_raw_braced()?;
+                if end_env != env {
+                    return Err(Error::ParseError {
+                        message: format!(
+                            "mismatched environment: \\begin{{{env}}} closed by \\end{{{end_env}}}"
+                        ),
+                        span: Some(Span::new(start, self.pos)),
+                    });
+                }
                 rows.push(current_row);
                 break;
             } else {
-                rows.push(current_row);
-                break;
+                return Err(Error::ParseError {
+                    message: format!("unclosed environment \\begin{{{env}}}"),
+                    span: Some(Span::new(start, self.pos)),
+                });
             }
         }
 
@@ -644,6 +761,7 @@ impl<'a> Parser<'a> {
         let table = Node::Table {
             rows,
             col_aligns,
+            is_aligned,
             span,
         };
         match env.as_str() {
@@ -656,6 +774,30 @@ impl<'a> Parser<'a> {
             "bmatrix" => Ok(Node::Fenced {
                 open: Some("[".to_string()),
                 close: Some("]".to_string()),
+                content: Box::new(table),
+                span,
+            }),
+            "Bmatrix" => Ok(Node::Fenced {
+                open: Some("{".to_string()),
+                close: Some("}".to_string()),
+                content: Box::new(table),
+                span,
+            }),
+            "vmatrix" => Ok(Node::Fenced {
+                open: Some("|".to_string()),
+                close: Some("|".to_string()),
+                content: Box::new(table),
+                span,
+            }),
+            "Vmatrix" => Ok(Node::Fenced {
+                open: Some("\u{2016}".to_string()),
+                close: Some("\u{2016}".to_string()),
+                content: Box::new(table),
+                span,
+            }),
+            "cases" => Ok(Node::Fenced {
+                open: Some("{".to_string()),
+                close: None,
                 content: Box::new(table),
                 span,
             }),
