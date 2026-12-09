@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -35,13 +35,15 @@ struct Case {
 }
 
 #[derive(Debug, Serialize)]
-struct RenderedCase {
+struct FontInfo {
     id: String,
-    title: String,
-    format: String,
-    display: String,
-    input: String,
-    features: Vec<String>,
+    label: String,
+    file: String,
+    default: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct FontRender {
     svg: String,
     advance_width: f32,
     ascent: f32,
@@ -50,9 +52,21 @@ struct RenderedCase {
 }
 
 #[derive(Debug, Serialize)]
+struct RenderedCase {
+    id: String,
+    title: String,
+    format: String,
+    display: String,
+    input: String,
+    features: Vec<String>,
+    renders: BTreeMap<String, FontRender>,
+}
+
+#[derive(Debug, Serialize)]
 struct ExportPayload {
     mathrax_version: String,
-    font: String,
+    default_font: String,
+    fonts: Vec<FontInfo>,
     font_size: f32,
     features: Vec<Feature>,
     cases: Vec<RenderedCase>,
@@ -107,9 +121,14 @@ fn main() {
         fs::read_to_string(root.join("tests/fixtures/compat.toml")).expect("read compat.toml");
     let manifest: Manifest = toml::from_str(&manifest_str).expect("parse compat.toml");
 
-    let font_bytes =
+    let newcm_bytes = fs::read(root.join("tests/fixtures/fonts/NewCMMath-Regular.otf"))
+        .expect("read NewCMMath-Regular.otf");
+    let stix_bytes =
         fs::read(root.join("tests/fixtures/fonts/STIXTwoMath.otf")).expect("read STIXTwoMath.otf");
-    let font = FontFace::from_slice(&font_bytes, 0).expect("load OpenType MATH font");
+    let newcm_font = FontFace::from_slice(&newcm_bytes, 0).expect("load NewCMMath-Regular.otf");
+    let stix_font = FontFace::from_slice(&stix_bytes, 0).expect("load STIXTwoMath.otf");
+
+    let loaded_fonts: [(&str, &FontFace<'_>); 2] = [("newcm", &newcm_font), ("stix2", &stix_font)];
 
     let feature_ids: HashSet<&str> = manifest.features.iter().map(|f| f.id.as_str()).collect();
     for c in &manifest.cases {
@@ -150,23 +169,36 @@ fn main() {
         } else {
             DisplayStyle::Inline
         };
-        let input = match c.format.as_str() {
-            "mathml" => MathInput::MathMl(&c.input),
-            "latex" => MathInput::Latex(&c.input),
-            other => panic!("unsupported format: {other}"),
-        };
-        let dl = render(
-            input,
-            &font,
-            &RenderOptions {
-                font_size,
-                display_style,
-                color: Some("#111827".to_string()),
-            },
-        )
-        .unwrap_or_else(|e| panic!("failed to render case '{}': {e}", c.id));
+        let mut renders = BTreeMap::new();
+        for (font_key, font) in loaded_fonts {
+            let input = match c.format.as_str() {
+                "mathml" => MathInput::MathMl(&c.input),
+                "latex" => MathInput::Latex(&c.input),
+                other => panic!("unsupported format: {other}"),
+            };
+            let dl = render(
+                input,
+                font,
+                &RenderOptions {
+                    font_size,
+                    display_style,
+                    color: Some("#111827".to_string()),
+                },
+            )
+            .unwrap_or_else(|e| panic!("failed to render case '{}' ({font_key}): {e}", c.id));
+            let svg = to_svg(&dl, font);
+            renders.insert(
+                font_key.to_string(),
+                FontRender {
+                    svg,
+                    advance_width: dl.metrics.advance_width,
+                    ascent: dl.metrics.ascent,
+                    descent: dl.metrics.descent,
+                    diagnostics_count: dl.diagnostics.len(),
+                },
+            );
+        }
 
-        let svg = to_svg(&dl, &font);
         rendered_cases.push(RenderedCase {
             id: c.id,
             title: c.title,
@@ -174,17 +206,27 @@ fn main() {
             display: c.display,
             input: c.input,
             features: c.features,
-            svg,
-            advance_width: dl.metrics.advance_width,
-            ascent: dl.metrics.ascent,
-            descent: dl.metrics.descent,
-            diagnostics_count: dl.diagnostics.len(),
+            renders,
         });
     }
 
     let payload = ExportPayload {
         mathrax_version: env!("CARGO_PKG_VERSION").to_string(),
-        font: "STIXTwoMath.otf (SIL OFL 1.1)".to_string(),
+        default_font: "newcm".to_string(),
+        fonts: vec![
+            FontInfo {
+                id: "newcm".to_string(),
+                label: "New Computer Modern Math (Default — matches MathJax v4)".to_string(),
+                file: "NewCMMath-Regular.otf".to_string(),
+                default: true,
+            },
+            FontInfo {
+                id: "stix2".to_string(),
+                label: "STIX Two Math".to_string(),
+                file: "STIXTwoMath.otf".to_string(),
+                default: false,
+            },
+        ],
         font_size,
         features: manifest.features,
         cases: rendered_cases,
@@ -193,7 +235,7 @@ fn main() {
     let json = serde_json::to_string_pretty(&payload).expect("serialize json");
     fs::write(gen_dir.join("mathrax-results.json"), json).expect("write mathrax-results.json");
     println!(
-        "Generated docs/support-mathml.md, docs/support-latex.md, and docs/generated/mathrax-results.json ({} visual cases)",
+        "Generated docs/support-mathml.md, docs/support-latex.md, and docs/generated/mathrax-results.json ({} visual cases x 2 fonts)",
         payload.cases.len()
     );
 }

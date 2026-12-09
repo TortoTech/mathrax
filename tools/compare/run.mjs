@@ -109,9 +109,25 @@ const renderFeatureRows = (format) =>
     )
     .join('\n');
 
-const comparisonRows = enrichedCases
+const defaultFontId = data.default_font || 'newcm';
+const fontOptionsHtml = (data.fonts || [])
   .map(
-    (c) => `<tr>
+    (f) =>
+      `<option value="${escapeHtml(f.id)}"${f.id === defaultFontId ? ' selected' : ''}>${escapeHtml(f.label)}</option>`
+  )
+  .join('');
+
+const comparisonRows = enrichedCases
+  .map((c) => {
+    const fontBlocks = Object.entries(c.renders)
+      .map(
+        ([fid, r]) => `<div class="font-variant" data-font="${escapeHtml(fid)}" style="${fid === defaultFontId ? '' : 'display:none'}">
+          <div class="svg-wrap">${r.svg}</div>
+          <div class="metrics">w=${r.advance_width.toFixed(1)} · asc=${r.ascent.toFixed(1)} · desc=${r.descent.toFixed(1)}</div>
+        </div>`
+      )
+      .join('');
+    return `<tr>
       <td>
         <div class="case-title">${escapeHtml(c.title)}</div>
         <div class="case-meta">
@@ -121,16 +137,13 @@ const comparisonRows = enrichedCases
         </div>
         <pre class="code-box">${escapeHtml(c.input)}</pre>
       </td>
-      <td class="render-cell">
-        <div class="svg-wrap">${c.svg}</div>
-        <div class="metrics">w=${c.advance_width.toFixed(1)} · asc=${c.ascent.toFixed(1)} · desc=${c.descent.toFixed(1)}</div>
-      </td>
+      <td class="render-cell">${fontBlocks}</td>
       <td class="render-cell">
         <div class="svg-wrap mjx-wrap">${c.mathjax.ok ? c.mathjax.svg : `<span class="err-msg">${escapeHtml(c.mathjax.error || 'Failed')}</span>`}</div>
       </td>
       <td class="katex-cell">${escapeHtml(c.katex.status)}</td>
-    </tr>`
-  )
+    </tr>`;
+  })
   .join('\n');
 
 const html = `<!doctype html>
@@ -266,8 +279,8 @@ const html = `<!doctype html>
       <h1>Mathrax — Compatibility &amp; Visual Comparison</h1>
       <p class="subtitle">Native Rust OpenType <code>MATH</code> typesetting engine for Presentation MathML &amp; LaTeX.</p>
       <div class="badges">
-        <span class="badge">Mathrax v${escapeHtml(data.mathrax_version)} (${escapeHtml(data.font)})</span>
-        <span class="badge">MathJax v${escapeHtml(mathjaxPkg.version)} (Node SVG)</span>
+        <span class="badge">Mathrax v${escapeHtml(data.mathrax_version)} (OpenType MATH)</span>
+        <span class="badge">MathJax v${escapeHtml(mathjaxPkg.version)} (Default: NewCM SVG)</span>
         <span class="badge">KaTeX v${escapeHtml(katexPkg.version)} (LaTeX probe)</span>
         <span class="badge">Font Size: ${data.font_size}px</span>
       </div>
@@ -282,7 +295,15 @@ const html = `<!doctype html>
 
   <main class="container">
     <section id="tab-visual" class="panel active">
-      <p class="subtitle">Same raw input rendered by Mathrax (OpenType <code>STIXTwoMath.otf</code>) and MathJax v4 (SVG). Natural widths are preserved to expose spacing differences.</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem;">
+        <p class="subtitle" style="margin:0;">Same raw input rendered by Mathrax (OpenType MATH) and MathJax v4 (default NewCM SVG). Natural widths are preserved.</p>
+        <label style="font-size:0.88rem;font-weight:500;">
+          Mathrax Font:
+          <select id="font-select" style="margin-left:0.35rem;padding:0.3rem 0.55rem;border:1px solid var(--border);border-radius:6px;background:#fff;font-size:0.85rem;">
+            ${fontOptionsHtml}
+          </select>
+        </label>
+      </div>
       <table>
         <thead>
           <tr>
@@ -384,6 +405,15 @@ const html = `<!doctype html>
         document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
       });
     });
+    const fontSelect = document.getElementById('font-select');
+    if (fontSelect) {
+      fontSelect.addEventListener('change', () => {
+        const chosen = fontSelect.value;
+        document.querySelectorAll('.font-variant').forEach((el) => {
+          el.style.display = el.dataset.font === chosen ? '' : 'none';
+        });
+      });
+    }
   </script>
 </body>
 </html>
@@ -403,18 +433,18 @@ This page summarizes how Mathrax compares against established third-party math r
 
 | Engine | Version | Role | Font / Output |
 |---|---|---|---|
-| **Mathrax** | \`v${data.mathrax_version}\` | Subject under test | \`${data.font}\` → \`DisplayList\` → SVG |
-| **MathJax** | \`v${mathjaxPkg.version}\` | Visual reference (MathML + LaTeX) | Node SVG (\`fontCache: "none"\`) |
+| **Mathrax** | \`v${data.mathrax_version}\` | Subject under test | Default: \`NewCMMath-Regular.otf\` (switchable to \`STIXTwoMath.otf\`) → \`DisplayList\` → SVG |
+| **MathJax** | \`v${mathjaxPkg.version}\` | Visual reference (MathML + LaTeX) | Default \`mathjax-newcm\` Node SVG (\`fontCache: "none"\`) |
 | **KaTeX** | \`v${katexPkg.version}\` | LaTeX feature probe | \`renderToString\` (\`throwOnError: true\`) |
 
 ## Summary (${enrichedCases.length} Visual Cases)
 
-| Case | Format | Display | Mathrax | MathJax v${mathjaxPkg.version} | KaTeX v${katexPkg.version} |
+| Case | Format | Display | Mathrax (NewCM) | MathJax v${mathjaxPkg.version} | KaTeX v${katexPkg.version} |
 |---|---|---|---|---|---|
 ${enrichedCases
   .map(
     (c) =>
-      `| \`${c.id}\` | ${c.format} | ${c.display} | ✅ SVG (w=${c.advance_width.toFixed(1)}) | ${c.mathjax.ok ? '✅ SVG' : '❌ Error'} | ${c.katex.status} |`
+      `| \`${c.id}\` | ${c.format} | ${c.display} | ✅ SVG (w=${c.renders[defaultFontId].advance_width.toFixed(1)}) | ${c.mathjax.ok ? '✅ SVG' : '❌ Error'} | ${c.katex.status} |`
   )
   .join('\n')}
 `;
