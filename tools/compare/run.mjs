@@ -38,12 +38,13 @@ async function renderMathJaxSvg(c) {
       c.format === 'mathml'
         ? await MathJax.mathml2svgPromise(c.input, opts)
         : await MathJax.tex2svgPromise(c.input, opts);
-    const html = MathJax.startup.adaptor.outerHTML(node);
-    const svgMatch = html.match(/<svg[\s\S]*?<\/svg>/);
-    const hasError = html.includes('data-mjx-error') || html.includes('<merror');
+    const adaptor = MathJax.startup.adaptor;
+    const svgNode = adaptor.firstChild(node);
+    const svgHtml = svgNode ? adaptor.outerHTML(svgNode) : '';
+    const hasError = svgHtml.includes('data-mjx-error') || svgHtml.includes('<merror');
     return {
-      ok: Boolean(svgMatch) && !hasError,
-      svg: svgMatch ? svgMatch[0] : '',
+      ok: svgHtml.startsWith('<svg') && !hasError,
+      svg: svgHtml,
       error: hasError ? 'MathJax emitted error node' : null,
     };
   } catch (err) {
