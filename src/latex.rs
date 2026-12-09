@@ -400,6 +400,10 @@ impl<'a> Parser<'a> {
                 color: None,
                 span,
             }),
+            "!" => Ok(Node::Space {
+                width_em: -3.0 / 18.0,
+                span,
+            }),
             "," => Ok(Node::Space {
                 width_em: 3.0 / 18.0,
                 span,

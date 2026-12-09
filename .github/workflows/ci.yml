@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run tests (all features)
+        run: cargo test --all-features
+      - name: Check feature combinations
+        run: |
+          cargo check --no-default-features
+          cargo check --no-default-features --features mathml
+          cargo check --no-default-features --features latex
+          cargo check --no-default-features --features mathml,latex,svg
+      - name: Check generated support matrices and results for drift
+        run: |
+          cargo run --example gen_compat
+          git diff --exit-code docs/support-mathml.md docs/support-latex.md docs/generated/mathrax-results.json
+
+  pages-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: tools/compare/package-lock.json
+      - name: Regenerate comparison site and check drift
+        run: |
+          cargo run --example gen_compat
+          cd tools/compare && npm ci && npm run build
+          cd ../..
+          git diff --exit-code docs/index.html docs/comparison.md

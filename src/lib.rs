@@ -22,6 +22,7 @@ pub use layout::{layout, RenderOptions};
 pub use svg::to_svg;
 
 /// Mathematical markup input supported by Mathrax.
+#[cfg(any(feature = "mathml", feature = "latex"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MathInput<'a> {
     #[cfg(feature = "mathml")]
@@ -31,6 +32,7 @@ pub enum MathInput<'a> {
 }
 
 /// Parse mathematical markup into a reusable `Formula`.
+#[cfg(any(feature = "mathml", feature = "latex"))]
 pub fn parse(input: MathInput<'_>) -> Result<Formula, Error> {
     match input {
         #[cfg(feature = "mathml")]
@@ -41,6 +43,7 @@ pub fn parse(input: MathInput<'_>) -> Result<Formula, Error> {
 }
 
 /// Convenience one-shot helper: parse and lay out a formula into a `DisplayList`.
+#[cfg(any(feature = "mathml", feature = "latex"))]
 pub fn render(
     input: MathInput<'_>,
     font: &FontFace<'_>,

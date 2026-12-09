@@ -24,7 +24,7 @@ This page summarizes how Mathrax compares against established third-party math r
 | `indexed_radical_mathml` | mathml | display | ✅ SVG (w=99.0) | ✅ SVG | N/A (MathML input) |
 | `sum_display_latex` | latex | display | ✅ SVG (w=120.4) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
 | `sum_inline_latex` | latex | inline | ✅ SVG (w=78.8) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
-| `sum_display_mathml` | mathml | display | ✅ SVG (w=56.5) | ✅ SVG | N/A (MathML input) |
+| `sum_display_mathml` | mathml | display | ✅ SVG (w=60.5) | ✅ SVG | N/A (MathML input) |
 | `prefix_vs_infix_latex` | latex | inline | ✅ SVG (w=132.7) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |
 | `explicit_op_spacing_mathml` | mathml | inline | ✅ SVG (w=70.5) | ✅ SVG | N/A (MathML input) |
 | `tall_pmatrix_latex` | latex | display | ✅ SVG (w=85.2) | ✅ SVG | ✅ Supported (KaTeX 0.19.1 tested) |

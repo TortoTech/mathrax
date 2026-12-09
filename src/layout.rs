@@ -40,6 +40,7 @@ struct LayoutContext {
     variant: Option<MathVariant>,
     color: Option<String>,
     input_kind: InputKind,
+    suppress_op_spacing: bool,
 }
 
 impl LayoutContext {
@@ -62,19 +63,29 @@ impl LayoutContext {
             variant: self.variant,
             color: self.color.clone(),
             input_kind: self.input_kind,
+            suppress_op_spacing: false,
         }
     }
 
     fn for_fraction_part(&self, font: &FontFace<'_>, is_denominator: bool) -> Self {
         let cramped = self.cramped || is_denominator;
+        let suppress = if is_denominator {
+            false
+        } else {
+            self.suppress_op_spacing
+        };
         if self.display_style == DisplayStyle::Display && self.script_level == 0 {
             Self {
                 display_style: DisplayStyle::Inline,
                 cramped,
+                suppress_op_spacing: suppress,
                 ..self.clone()
             }
         } else {
-            self.with_script_level(font, self.script_level.saturating_add(1), cramped)
+            let mut next =
+                self.with_script_level(font, self.script_level.saturating_add(1), cramped);
+            next.suppress_op_spacing = suppress;
+            next
         }
     }
 
@@ -163,6 +174,7 @@ pub fn layout(
         variant: None,
         color: options.color.clone(),
         input_kind: formula.input_kind,
+        suppress_op_spacing: false,
     };
 
     let mut diagnostics = formula.diagnostics.clone();
@@ -305,7 +317,7 @@ fn layout_node(
             rows, col_aligns, ..
         } => layout_table(rows, col_aligns, font, ctx, diags),
         Node::Space { width_em, .. } => LayoutBox {
-            width: (*width_em * ctx.font_size).max(0.0),
+            width: *width_em * ctx.font_size,
             ..LayoutBox::empty()
         },
         Node::Phantom { content, .. } => {
@@ -516,6 +528,64 @@ fn layout_row(
     }
 }
 
+fn is_invisible_operator(text: &str) -> bool {
+    matches!(
+        text,
+        "\u{2061}" | "\u{2062}" | "\u{2063}" | "\u{2064}"
+    )
+}
+
+fn is_space_like(node: &Node) -> bool {
+    match node {
+        // Per MathML Core: <mspace> and all <mtext> are space-like; <mphantom> depends on its content.
+        Node::Space { .. } | Node::Text { .. } => true,
+        Node::Phantom { content, .. } => is_space_like(content),
+        Node::Styled { content, .. } => is_space_like(content),
+        Node::Row(children) => children.iter().all(is_space_like),
+        _ => false,
+    }
+}
+
+fn embellished_operator_with_ctx<'a>(
+    node: &'a Node,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+) -> Option<(&'a OperatorNode, LayoutContext)> {
+    match node {
+        Node::Operator(op) => Some((op, ctx.clone())),
+        Node::Scripts { base, .. } => embellished_operator_with_ctx(base, font, ctx),
+        Node::Fraction { num, .. } => {
+            let num_ctx = ctx.for_fraction_part(font, false);
+            embellished_operator_with_ctx(num, font, &num_ctx)
+        }
+        Node::Phantom { content, .. } => embellished_operator_with_ctx(content, font, ctx),
+        Node::Styled {
+            content,
+            display_style,
+            variant,
+            color,
+            ..
+        } => {
+            let next = LayoutContext {
+                display_style: display_style.unwrap_or(ctx.display_style),
+                variant: variant.or(ctx.variant),
+                color: color.clone().or_else(|| ctx.color.clone()),
+                ..ctx.clone()
+            };
+            embellished_operator_with_ctx(content, font, &next)
+        }
+        Node::Row(children) => {
+            let mut non_space = children.iter().filter(|c| !is_space_like(c));
+            let first = non_space.next()?;
+            if non_space.next().is_some() {
+                return None;
+            }
+            embellished_operator_with_ctx(first, font, ctx)
+        }
+        _ => None,
+    }
+}
+
 fn layout_row_mathml(
     children: &[Node],
     font: &FontFace<'_>,
@@ -524,35 +594,68 @@ fn layout_row_mathml(
 ) -> LayoutBox {
     let mut row = LayoutBox::empty();
     let mut cursor_x = 0.0_f32;
-    let n = children.len();
+
+    let non_space_indices: Vec<usize> = children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (!is_space_like(c)).then_some(i))
+        .collect();
+    let first_non_space = non_space_indices.first().copied();
+    let last_non_space = non_space_indices.last().copied();
+    let non_space_count = non_space_indices.len();
+
+    // Only a single-non-space-like row is part of an embellished-operator wrapper chain.
+    let suppress_here = ctx.suppress_op_spacing && non_space_count <= 1;
 
     for (i, child) in children.iter().enumerate() {
-        let inferred_form = if n == 1 {
+        let inferred_form = if non_space_count <= 1 {
             OperatorForm::Infix
-        } else if i == 0 {
+        } else if Some(i) == first_non_space {
             OperatorForm::Prefix
-        } else if i + 1 == n {
+        } else if Some(i) == last_non_space {
             OperatorForm::Postfix
         } else {
             OperatorForm::Infix
         };
 
-        let (lspace, rspace, b) = if let Node::Operator(op) = child {
-            let form = op.form.unwrap_or(inferred_form);
-            let dict = mathml_op_dict(&op.text, form);
-            let ls = op
-                .lspace_em
-                .unwrap_or(if ctx.script_level == 0 { dict.lspace } else { 0.0 });
-            let rs = op
-                .rspace_em
-                .unwrap_or(if ctx.script_level == 0 { dict.rspace } else { 0.0 });
-            (
-                ls * ctx.font_size,
-                rs * ctx.font_size,
-                layout_operator(op, Some(form), font, ctx, diags),
-            )
+        let (lspace, rspace, b) = if !suppress_here {
+            if let Some((op, core_ctx)) = embellished_operator_with_ctx(child, font, ctx) {
+                let form = op.form.unwrap_or(inferred_form);
+                let dict = mathml_op_dict(&op.text, form);
+                let ls = op.lspace_em.unwrap_or(if core_ctx.script_level == 0 {
+                    dict.lspace
+                } else {
+                    0.0
+                });
+                let rs = op.rspace_em.unwrap_or(if core_ctx.script_level == 0 {
+                    dict.rspace
+                } else {
+                    0.0
+                });
+                let laid = if let Node::Operator(bare_op) = child {
+                    layout_operator(bare_op, Some(form), font, ctx, diags)
+                } else {
+                    let inner_ctx = LayoutContext {
+                        suppress_op_spacing: true,
+                        ..ctx.clone()
+                    };
+                    layout_node(child, font, &inner_ctx, diags)
+                };
+                (ls * core_ctx.font_size, rs * core_ctx.font_size, laid)
+            } else {
+                let child_ctx = LayoutContext {
+                    suppress_op_spacing: false,
+                    ..ctx.clone()
+                };
+                (0.0, 0.0, layout_node(child, font, &child_ctx, diags))
+            }
         } else {
-            (0.0, 0.0, layout_node(child, font, ctx, diags))
+            // Propagate suppression only along the single non-space-like embellished child.
+            let child_ctx = LayoutContext {
+                suppress_op_spacing: !is_space_like(child),
+                ..ctx.clone()
+            };
+            (0.0, 0.0, layout_node(child, font, &child_ctx, diags))
         };
 
         cursor_x += lspace;
@@ -570,36 +673,50 @@ fn layout_row_tex(
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
-    // Resolve TeX atom classes with Bin -> Ord conversion.
-    let mut classes: Vec<TexAtomClass> = children.iter().map(node_tex_class).collect();
+    // Resolve TeX atom classes (skipping explicit Space glue) with Bin -> Ord conversion.
+    let mut classes: Vec<Option<TexAtomClass>> = children
+        .iter()
+        .map(|n| match n {
+            Node::Space { .. } => None,
+            _ => Some(node_tex_class(n)),
+        })
+        .collect();
     for i in 0..classes.len() {
-        if classes[i] == TexAtomClass::Bin {
-            let prev_forces_ord = i == 0
-                || matches!(
-                    classes[i - 1],
+        if classes[i] == Some(TexAtomClass::Bin) {
+            let prev_class = classes[..i].iter().rev().flatten().next().copied();
+            let next_class = classes[i + 1..].iter().flatten().next().copied();
+            let prev_forces_ord = match prev_class {
+                None => true,
+                Some(
                     TexAtomClass::Bin
-                        | TexAtomClass::Op
-                        | TexAtomClass::Rel
-                        | TexAtomClass::Open
-                        | TexAtomClass::Punct
-                );
-            let next_forces_ord = i + 1 == classes.len()
-                || matches!(
-                    classes[i + 1],
-                    TexAtomClass::Rel | TexAtomClass::Close | TexAtomClass::Punct
-                );
+                    | TexAtomClass::Op
+                    | TexAtomClass::Rel
+                    | TexAtomClass::Open
+                    | TexAtomClass::Punct,
+                ) => true,
+                _ => false,
+            };
+            let next_forces_ord = match next_class {
+                None => true,
+                Some(TexAtomClass::Rel | TexAtomClass::Close | TexAtomClass::Punct) => true,
+                _ => false,
+            };
             if prev_forces_ord || next_forces_ord {
-                classes[i] = TexAtomClass::Ord;
+                classes[i] = Some(TexAtomClass::Ord);
             }
         }
     }
 
     let mut row = LayoutBox::empty();
     let mut cursor_x = 0.0_f32;
+    let mut prev_atom: Option<TexAtomClass> = None;
     for (i, child) in children.iter().enumerate() {
-        if i > 0 {
-            let sp = tex_inter_atom_space(classes[i - 1], classes[i], ctx.script_level);
-            cursor_x += sp * ctx.font_size;
+        if let Some(curr_class) = classes[i] {
+            if let Some(prev_class) = prev_atom {
+                let sp = tex_inter_atom_space(prev_class, curr_class, ctx.script_level);
+                cursor_x += sp * ctx.font_size;
+            }
+            prev_atom = Some(curr_class);
         }
         let b = layout_node(child, font, ctx, diags);
         let w = b.width;
@@ -617,6 +734,9 @@ fn layout_operator(
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
+    if is_invisible_operator(&op.text) {
+        return LayoutBox::empty();
+    }
     let f = form.or(op.form).unwrap_or(OperatorForm::Infix);
     let dict = mathml_op_dict(&op.text, f);
     let is_largeop = op.largeop.unwrap_or(dict.largeop);

@@ -141,7 +141,6 @@ const comparisonRows = enrichedCases
         <div class="case-meta">
           <span class="tag">${escapeHtml(c.format.toUpperCase())}</span>
           <span class="tag">${escapeHtml(c.display)}</span>
-          <code>${escapeHtml(c.id)}</code>
         </div>
       </td>
       <td>
@@ -287,13 +286,6 @@ const html = `<!doctype html>
   <header>
     <div class="container">
       <h1>Mathrax — Compatibility &amp; Visual Comparison</h1>
-      <p class="subtitle">Native Rust OpenType <code>MATH</code> typesetting engine for Presentation MathML &amp; LaTeX.</p>
-      <div class="badges">
-        <span class="badge">Mathrax v${escapeHtml(data.mathrax_version)} (OpenType MATH)</span>
-        <span class="badge">MathJax v${escapeHtml(mathjaxPkg.version)} (Default: NewCM SVG)</span>
-        <span class="badge">KaTeX v${escapeHtml(katexPkg.version)} (LaTeX probe)</span>
-        <span class="badge">Font Size: ${data.font_size}px</span>
-      </div>
       <nav class="tabs">
         <button class="active" data-tab="visual">Visual Comparison (${enrichedCases.length})</button>
         <button data-tab="mathml">MathML Support Matrix</button>
@@ -305,8 +297,7 @@ const html = `<!doctype html>
 
   <main class="container">
     <section id="tab-visual" class="panel active">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:0.75rem;">
-        <p class="subtitle" style="margin:0;">Same raw input rendered by Mathrax (OpenType MATH) and MathJax v4 (default NewCM SVG). Natural widths are preserved.</p>
+      <div style="display:flex;justify-content:flex-end;align-items:center;margin-bottom:0.75rem;">
         <label style="font-size:0.88rem;font-weight:500;">
           Mathrax Font:
           <select id="font-select" style="margin-left:0.35rem;padding:0.3rem 0.55rem;border:1px solid var(--border);border-radius:6px;background:#fff;font-size:0.85rem;">
