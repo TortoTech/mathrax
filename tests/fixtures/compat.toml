@@ -133,17 +133,17 @@ notes = "Shares OpenType MATH fraction and radical layout with MathML."
 id = "tex.scripts_limits"
 format = "latex"
 category = "Scripts & Limits"
-syntax = "_, ^, \\sum, \\prod, \\int, \\limits, \\nolimits"
+syntax = "_, ^, \\sum, \\prod, \\int, \\lim, \\overset, \\underset, \\stackrel, \\limits, \\nolimits"
 status = "supported"
-notes = "Display-style largeop variants and movable limits; \\limits/\\nolimits override placement."
+notes = "Display-style largeop variants, movable limits, named operators (\\sin, \\log, \\lim, \\operatorname), stacked \\overset/\\underset/\\stackrel, and \\limits/\\nolimits overrides."
 
 [[features]]
 id = "tex.delimiters"
 format = "latex"
 category = "Delimiters & Matrices"
-syntax = "\\left...\\right, pmatrix, bmatrix, Bmatrix, vmatrix, Vmatrix, cases, aligned, \\binom, \\substack, array{lcr}"
+syntax = "\\left...\\right, \\big–\\Bigg, pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix, smallmatrix, cases, aligned, split, gather, \\binom, \\substack, array{lcr}"
 status = "supported"
-notes = "Vertical stretchy delimiters (variants + assembly), piecewise cases, display-style aligned equations (align omits auto-numbering), binomials, substack, and column-aligned matrices."
+notes = "Vertical stretchy delimiters (variants + assembly, including \\left./\\right. and \\big–\\Bigg l/r/m variants), piecewise cases, display-style aligned/split/gather equations, smallmatrix, binomials, substack, and column-aligned matrices."
 
 [[features]]
 id = "tex.accents"
@@ -157,9 +157,9 @@ notes = "Fixed & wide stretchy accents (flac/dtls, up to font's widest variant),
 id = "tex.styles_space"
 format = "latex"
 category = "Style & Spacing"
-syntax = "\\text, \\mathrm, \\mathbf, \\mathbb, \\displaystyle, \\!, \\,, \\:, \\;, \\quad"
+syntax = "\\text, \\mathrm/\\mathbf/\\mathit/\\boldsymbol/\\mathbb/\\mathcal/\\mathfrak/\\mathsf/\\mathtt, \\color/\\textcolor, \\phantom/\\hphantom/\\vphantom, \\hspace, \\!, \\,, \\:, \\;, \\quad, \\qquad"
 status = "supported"
-notes = "Maps \\mathbf/\\mathbb via Unicode Mathematical Alphanumeric Symbols; explicit spaces add to TeX atom glue."
+notes = "Maps math alphabets via Unicode Mathematical Alphanumeric Symbols; supports fallback text fonts, color scoping that preserves TeX atom spacing, phantoms, and explicit horizontal spaces."
 
 [[features]]
 id = "tex.macros"

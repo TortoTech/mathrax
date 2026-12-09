@@ -2307,7 +2307,7 @@ fn layout_enclose(
         return inner;
     }
     let size = ctx.font_size;
-    let t = (font.constants().fraction_rule_thickness * size).max(0.5);
+    let t = (font.constants().fraction_rule_thickness.max(0.067) * size).max(0.5);
     let pad = 0.2 * size;
 
     let has_left = notations

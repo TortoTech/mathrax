@@ -10,7 +10,7 @@ This page summarizes how Mathrax compares against established third-party math r
 
 | Engine | Version | Role | Font / Output |
 |---|---|---|---|
-| **Mathrax** | `v0.1.0` | Subject under test | Default: `NewCMMath-Regular.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
+| **Mathrax** | `v0.1.0` | Subject under test | Default: `NewCMMath-Book.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
 | **MathJax** | `v4.1.3` | Visual reference (MathML + LaTeX) | Default `mathjax-newcm` Node SVG (`fontCache: "none"`) |
 
 ## Summary (28 Visual Cases)
@@ -37,11 +37,11 @@ This page summarizes how Mathrax compares against established third-party math r
 | `column_align_mathml` | mathml | display | ✅ SVG (w=115.2) | ✅ SVG |
 | `styles_variants_latex` | latex | inline | ✅ SVG (w=164.8) | ✅ SVG |
 | `styles_variants_mathml` | mathml | inline | ✅ SVG (w=164.8) | ✅ SVG |
-| `accents_bars_latex` | latex | display | ✅ SVG (w=176.9) | ✅ SVG |
-| `accents_bars_mathml` | mathml | display | ✅ SVG (w=176.9) | ✅ SVG |
+| `accents_bars_latex` | latex | display | ✅ SVG (w=176.5) | ✅ SVG |
+| `accents_bars_mathml` | mathml | display | ✅ SVG (w=176.5) | ✅ SVG |
 | `wide_accents_arrows_latex` | latex | display | ✅ SVG (w=180.9) | ✅ SVG |
 | `wide_accents_arrows_mathml` | mathml | display | ✅ SVG (w=180.9) | ✅ SVG |
 | `cases_binom_latex` | latex | display | ✅ SVG (w=292.7) | ✅ SVG |
 | `cases_binom_mathml` | mathml | display | ✅ SVG (w=292.7) | ✅ SVG |
-| `boxed_enclose_latex` | latex | display | ✅ SVG (w=155.7) | ✅ SVG |
-| `boxed_enclose_mathml` | mathml | display | ✅ SVG (w=172.2) | ✅ SVG |
+| `boxed_enclose_latex` | latex | display | ✅ SVG (w=157.0) | ✅ SVG |
+| `boxed_enclose_mathml` | mathml | display | ✅ SVG (w=173.5) | ✅ SVG |

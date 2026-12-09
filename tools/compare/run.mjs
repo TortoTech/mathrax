@@ -448,7 +448,7 @@ This page summarizes how Mathrax compares against established third-party math r
 
 | Engine | Version | Role | Font / Output |
 |---|---|---|---|
-| **Mathrax** | \`v${data.mathrax_version}\` | Subject under test | Default: \`NewCMMath-Regular.otf\` (switchable to \`STIXTwoMath.otf\`) → \`DisplayList\` → SVG |
+| **Mathrax** | \`v${data.mathrax_version}\` | Subject under test | Default: \`NewCMMath-Book.otf\` (switchable to \`STIXTwoMath.otf\`) → \`DisplayList\` → SVG |
 | **MathJax** | \`v${mathjaxPkg.version}\` | Visual reference (MathML + LaTeX) | Default \`mathjax-newcm\` Node SVG (\`fontCache: "none"\`) |
 
 ## Summary (${enrichedCases.length} Visual Cases)

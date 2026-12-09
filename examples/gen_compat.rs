@@ -215,7 +215,7 @@ fn main() {
             FontInfo {
                 id: "newcm".to_string(),
                 label: "New Computer Modern Math (Default — matches MathJax v4)".to_string(),
-                file: "NewCMMath-Regular.otf".to_string(),
+                file: "NewCMMath-Book.otf".to_string(),
                 default: true,
             },
             FontInfo {
