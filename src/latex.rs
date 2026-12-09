@@ -1,7 +1,7 @@
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
-    MathVariant, Node, OperatorNode, TableCell, TexAtomClass,
+    MathVariant, Node, OperatorNode, PaddedDim, ScriptLevelChange, TableCell, TexAtomClass,
 };
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -99,7 +99,7 @@ impl<'a> Parser<'a> {
             if stop == Some("substack") && (ch == '}' || self.rest().starts_with("\\\\")) {
                 break;
             }
-            nodes.push(self.parse_scripted(depth)?);
+            nodes.push(self.parse_scripted(depth, stop)?);
         }
         if nodes.len() == 1 {
             Ok(nodes.into_iter().next().unwrap())
@@ -108,9 +108,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_scripted(&mut self, depth: usize) -> Result<Node, Error> {
+    fn parse_scripted(&mut self, depth: usize, stop: Option<&str>) -> Result<Node, Error> {
         let start = self.pos;
-        let base = self.parse_atom(depth)?;
+        let base = self.parse_atom(depth, stop)?;
         let mut explicit_limits: Option<LimitsMode> = None;
         let mut sub: Option<Node> = None;
         let mut sup: Option<Node> = None;
@@ -168,7 +168,7 @@ impl<'a> Parser<'a> {
             }
             Ok(node)
         } else {
-            self.parse_atom(depth + 1)
+            self.parse_atom(depth + 1, None)
         }
     }
 
@@ -199,7 +199,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_atom(&mut self, depth: usize) -> Result<Node, Error> {
+    fn parse_atom(&mut self, depth: usize, stop: Option<&str>) -> Result<Node, Error> {
         self.skip_ws();
         let start = self.pos;
         let Some(ch) = self.peek() else {
@@ -213,11 +213,20 @@ impl<'a> Parser<'a> {
             if self.peek() == Some('}') {
                 self.bump();
             }
-            return Ok(inner);
+            return Ok(Node::Styled {
+                content: Box::new(inner),
+                display_style: None,
+                variant: None,
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: Some(TexAtomClass::Ord),
+                span: Some(Span::new(start, self.pos)),
+            });
         }
 
         if ch == '\\' {
-            return self.parse_command(depth);
+            return self.parse_command(depth, stop);
         }
 
         if ch.is_ascii_digit() {
@@ -261,8 +270,12 @@ impl<'a> Parser<'a> {
 
     fn parse_delimiter(&mut self) -> Result<Option<String>, Error> {
         self.skip_ws();
+        let start = self.pos;
         let Some(ch) = self.peek() else {
-            return Ok(None);
+            return Err(Error::ParseError {
+                message: "expected delimiter".to_string(),
+                span: Some(Span::new(start, self.pos)),
+            });
         };
         if ch == '.' {
             self.bump();
@@ -270,34 +283,85 @@ impl<'a> Parser<'a> {
         }
         if ch == '\\' {
             self.bump();
-            let start = self.pos;
-            if let Some(c) = self.peek() {
-                if c.is_ascii_alphabetic() {
-                    while let Some(k) = self.peek() {
-                        if k.is_ascii_alphabetic() {
-                            self.bump();
-                        } else {
-                            break;
-                        }
+            let cmd_start = self.pos;
+            let Some(c) = self.peek() else {
+                return Err(Error::ParseError {
+                    message: "expected delimiter after '\\'".to_string(),
+                    span: Some(Span::new(start, self.pos)),
+                });
+            };
+            if c.is_ascii_alphabetic() {
+                while let Some(k) = self.peek() {
+                    if k.is_ascii_alphabetic() {
+                        self.bump();
+                    } else {
+                        break;
                     }
-                    let name = &self.src[start..self.pos];
-                    return Ok(match name {
-                        "langle" => Some("\u{27E8}".to_string()),
-                        "rangle" => Some("\u{27E9}".to_string()),
-                        "lvert" | "rvert" | "vert" => Some("|".to_string()),
-                        _ => None,
-                    });
-                } else {
-                    self.bump();
-                    return Ok(Some(c.to_string()));
                 }
+                let name = &self.src[cmd_start..self.pos];
+                let delim = match name {
+                    "langle" => "\u{27E8}",
+                    "rangle" => "\u{27E9}",
+                    "lceil" => "\u{2308}",
+                    "rceil" => "\u{2309}",
+                    "lfloor" => "\u{230A}",
+                    "rfloor" => "\u{230B}",
+                    "lvert" | "rvert" | "vert" => "|",
+                    "lVert" | "rVert" | "Vert" => "\u{2016}",
+                    "backslash" => "\\",
+                    "lbrace" => "{",
+                    "rbrace" => "}",
+                    _ => {
+                        return Err(Error::ParseError {
+                            message: format!("unknown delimiter '\\{name}'"),
+                            span: Some(Span::new(start, self.pos)),
+                        });
+                    }
+                };
+                return Ok(Some(delim.to_string()));
+            } else {
+                self.bump();
+                let delim = match c {
+                    '{' => "{",
+                    '}' => "}",
+                    '|' => "\u{2016}",
+                    _ => {
+                        return Err(Error::ParseError {
+                            message: format!("invalid delimiter '\\{c}'"),
+                            span: Some(Span::new(start, self.pos)),
+                        });
+                    }
+                };
+                return Ok(Some(delim.to_string()));
             }
         }
-        self.bump();
-        Ok(Some(ch.to_string()))
+        if matches!(
+            ch,
+            '(' | ')'
+                | '['
+                | ']'
+                | '|'
+                | '/'
+                | '<'
+                | '>'
+                | '\u{27E8}'
+                | '\u{27E9}'
+                | '\u{2308}'
+                | '\u{2309}'
+                | '\u{230A}'
+                | '\u{230B}'
+                | '\u{2016}'
+        ) {
+            self.bump();
+            return Ok(Some(ch.to_string()));
+        }
+        Err(Error::ParseError {
+            message: format!("invalid delimiter '{ch}'"),
+            span: Some(Span::new(start, self.pos)),
+        })
     }
 
-    fn parse_command(&mut self, depth: usize) -> Result<Node, Error> {
+    fn parse_command(&mut self, depth: usize, stop: Option<&str>) -> Result<Node, Error> {
         let start = self.pos;
         self.bump(); // consume '\'
         let name_start = self.pos;
@@ -353,6 +417,7 @@ impl<'a> Parser<'a> {
                     color: None,
                     font_size: None,
                     script_level: None,
+                    tex_class: None,
                     span,
                 };
                 Ok(Node::Enclose {
@@ -410,6 +475,7 @@ impl<'a> Parser<'a> {
                     row_col_aligns: Vec::new(),
                     row_aligns: Vec::new(),
                     is_aligned: false,
+                    display_cells: false,
                     span: Some(Span::new(start, self.pos)),
                 })
             }
@@ -604,6 +670,17 @@ impl<'a> Parser<'a> {
                 color: None,
                 font_size: None,
                 script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "operatorname" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::Normal),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: Some(TexAtomClass::Op),
                 span,
             }),
             "mathbf" => Ok(Node::Styled {
@@ -613,6 +690,27 @@ impl<'a> Parser<'a> {
                 color: None,
                 font_size: None,
                 script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "mathit" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::Italic),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "boldsymbol" | "bm" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::BoldItalic),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
                 span,
             }),
             "mathbb" => Ok(Node::Styled {
@@ -622,24 +720,218 @@ impl<'a> Parser<'a> {
                 color: None,
                 font_size: None,
                 script_level: None,
+                tex_class: None,
                 span,
             }),
+            "mathcal" | "mathscr" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::Script),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "mathfrak" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::Fraktur),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "mathsf" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::SansSerif),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "mathtt" => Ok(Node::Styled {
+                content: Box::new(self.parse_arg(depth + 1)?),
+                display_style: None,
+                variant: Some(MathVariant::Monospace),
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            }),
+            "textcolor" => {
+                let color = self.parse_raw_braced()?;
+                let content = self.parse_arg(depth + 1)?;
+                Ok(Node::Styled {
+                    content: Box::new(content),
+                    display_style: None,
+                    variant: None,
+                    color: Some(color),
+                    font_size: None,
+                    script_level: None,
+                    tex_class: None,
+                    span,
+                })
+            }
+            "color" => {
+                let color = self.parse_raw_braced()?;
+                let content = self.parse_sequence(depth + 1, stop.or(Some("}")))?;
+                Ok(Node::Styled {
+                    content: Box::new(content),
+                    display_style: None,
+                    variant: None,
+                    color: Some(color),
+                    font_size: None,
+                    script_level: None,
+                    tex_class: None,
+                    span,
+                })
+            }
+            "overset" | "stackrel" => {
+                let over = self.parse_arg(depth + 1)?;
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Scripts {
+                    base: Box::new(base),
+                    sub: None,
+                    sup: Some(Box::new(over)),
+                    limits: LimitsMode::AboveBelow,
+                    accent: false,
+                    accentunder: false,
+                    span,
+                })
+            }
+            "underset" => {
+                let under = self.parse_arg(depth + 1)?;
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Scripts {
+                    base: Box::new(base),
+                    sub: Some(Box::new(under)),
+                    sup: None,
+                    limits: LimitsMode::AboveBelow,
+                    accent: false,
+                    accentunder: false,
+                    span,
+                })
+            }
+            "phantom" => {
+                let content = self.parse_arg(depth + 1)?;
+                Ok(Node::Phantom {
+                    content: Box::new(content),
+                    span,
+                })
+            }
+            "hphantom" => {
+                let content = self.parse_arg(depth + 1)?;
+                Ok(Node::Padded {
+                    content: Box::new(Node::Phantom {
+                        content: Box::new(content),
+                        span,
+                    }),
+                    width: None,
+                    height: Some(PaddedDim::Set(Length::Px(0.0))),
+                    depth: Some(PaddedDim::Set(Length::Px(0.0))),
+                    lspace: Length::Px(0.0),
+                    voffset: Length::Px(0.0),
+                    span,
+                })
+            }
+            "vphantom" => {
+                let content = self.parse_arg(depth + 1)?;
+                Ok(Node::Padded {
+                    content: Box::new(Node::Phantom {
+                        content: Box::new(content),
+                        span,
+                    }),
+                    width: Some(PaddedDim::Set(Length::Px(0.0))),
+                    height: None,
+                    depth: None,
+                    lspace: Length::Px(0.0),
+                    voffset: Length::Px(0.0),
+                    span,
+                })
+            }
+            "hspace" => {
+                let raw = self.parse_raw_braced()?;
+                let width = parse_tex_length(&raw).unwrap_or_else(|| {
+                    self.diags.push(Diagnostic::unsupported(
+                        format!("unsupported \\hspace length '{raw}'"),
+                        span,
+                    ));
+                    Length::Px(0.0)
+                });
+                Ok(Node::Space {
+                    width,
+                    height: Length::Px(0.0),
+                    depth: Length::Px(0.0),
+                    span,
+                })
+            }
+            "big" | "bigl" | "bigr" | "bigm" | "Big" | "Bigl" | "Bigr" | "Bigm" | "bigg"
+            | "biggl" | "biggr" | "biggm" | "Bigg" | "Biggl" | "Biggr" | "Biggm" => {
+                let target_em = if name.starts_with("Bigg") {
+                    2.6
+                } else if name.starts_with("bigg") {
+                    2.1
+                } else if name.starts_with("Big") {
+                    1.6
+                } else {
+                    1.2
+                };
+                let delim = self.parse_delimiter()?;
+                let tc = if name.ends_with('l') {
+                    Some(TexAtomClass::Open)
+                } else if name.ends_with('r') {
+                    Some(TexAtomClass::Close)
+                } else if name.ends_with('m') {
+                    Some(TexAtomClass::Rel)
+                } else {
+                    Some(TexAtomClass::Ord)
+                };
+                let spacer = Node::Space {
+                    width: Length::Px(0.0),
+                    height: Length::Em(target_em * 0.65),
+                    depth: Length::Em(target_em * 0.35),
+                    span,
+                };
+                let fenced = Node::Fenced {
+                    open: delim,
+                    close: None,
+                    content: Box::new(spacer),
+                    span,
+                };
+                Ok(Node::Styled {
+                    content: Box::new(fenced),
+                    display_style: None,
+                    variant: None,
+                    color: None,
+                    font_size: None,
+                    script_level: None,
+                    tex_class: tc,
+                    span,
+                })
+            }
             "displaystyle" => Ok(Node::Styled {
-                content: Box::new(self.parse_sequence(depth + 1, Some("}"))?),
+                content: Box::new(self.parse_sequence(depth + 1, stop.or(Some("}")))?),
                 display_style: Some(DisplayStyle::Display),
                 variant: None,
                 color: None,
                 font_size: None,
                 script_level: None,
+                tex_class: None,
                 span,
             }),
             "textstyle" => Ok(Node::Styled {
-                content: Box::new(self.parse_sequence(depth + 1, Some("}"))?),
+                content: Box::new(self.parse_sequence(depth + 1, stop.or(Some("}")))?),
                 display_style: Some(DisplayStyle::Inline),
                 variant: None,
                 color: None,
                 font_size: None,
                 script_level: None,
+                tex_class: None,
                 span,
             }),
             "!" => Ok(Node::Space {
@@ -666,29 +958,118 @@ impl<'a> Parser<'a> {
                 depth: Length::Px(0.0),
                 span,
             }),
+            " " => Ok(Node::Space {
+                width: Length::Em(0.25),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
+                span,
+            }),
             "quad" => Ok(Node::Space {
                 width: Length::Em(1.0),
                 height: Length::Px(0.0),
                 depth: Length::Px(0.0),
                 span,
             }),
+            "qquad" => Ok(Node::Space {
+                width: Length::Em(2.0),
+                height: Length::Px(0.0),
+                depth: Length::Px(0.0),
+                span,
+            }),
             "sum" => Ok(large_op("\u{2211}", true, span)),
             "prod" => Ok(large_op("\u{220F}", true, span)),
+            "coprod" => Ok(large_op("\u{2210}", true, span)),
             "int" => Ok(large_op("\u{222B}", false, span)),
+            "iint" => Ok(large_op("\u{222C}", false, span)),
+            "iiint" => Ok(large_op("\u{222D}", false, span)),
+            "oint" => Ok(large_op("\u{222E}", false, span)),
+            "bigcup" => Ok(large_op("\u{22C3}", true, span)),
+            "bigcap" => Ok(large_op("\u{22C2}", true, span)),
+            "bigoplus" => Ok(large_op("\u{2A01}", true, span)),
+            "bigotimes" => Ok(large_op("\u{2A02}", true, span)),
             "pm" => Ok(bin_op("\u{00B1}", span)),
             "mp" => Ok(bin_op("\u{2213}", span)),
             "times" => Ok(bin_op("\u{00D7}", span)),
+            "div" => Ok(bin_op("\u{00F7}", span)),
             "cdot" => Ok(bin_op("\u{00B7}", span)),
+            "ast" => Ok(bin_op("\u{2217}", span)),
+            "star" => Ok(bin_op("\u{22C6}", span)),
+            "circ" => Ok(bin_op("\u{2218}", span)),
+            "bullet" => Ok(bin_op("\u{2219}", span)),
+            "oplus" => Ok(bin_op("\u{2295}", span)),
+            "otimes" => Ok(bin_op("\u{2297}", span)),
+            "cup" => Ok(bin_op("\u{222A}", span)),
+            "cap" => Ok(bin_op("\u{2229}", span)),
+            "setminus" => Ok(bin_op("\u{2216}", span)),
+            "wedge" | "land" => Ok(bin_op("\u{2227}", span)),
+            "vee" | "lor" => Ok(bin_op("\u{2228}", span)),
             "leq" | "le" => Ok(rel_op("\u{2264}", span)),
             "geq" | "ge" => Ok(rel_op("\u{2265}", span)),
             "neq" | "ne" => Ok(rel_op("\u{2260}", span)),
+            "equiv" => Ok(rel_op("\u{2261}", span)),
             "approx" => Ok(rel_op("\u{2248}", span)),
+            "sim" => Ok(rel_op("\u{223C}", span)),
+            "simeq" => Ok(rel_op("\u{2243}", span)),
+            "cong" => Ok(rel_op("\u{2245}", span)),
+            "propto" => Ok(rel_op("\u{221D}", span)),
+            "ll" => Ok(rel_op("\u{226A}", span)),
+            "gg" => Ok(rel_op("\u{226B}", span)),
+            "subset" => Ok(rel_op("\u{2282}", span)),
+            "supset" => Ok(rel_op("\u{2283}", span)),
+            "subseteq" => Ok(rel_op("\u{2286}", span)),
+            "supseteq" => Ok(rel_op("\u{2287}", span)),
+            "in" => Ok(rel_op("\u{2208}", span)),
+            "notin" => Ok(rel_op("\u{2209}", span)),
+            "ni" => Ok(rel_op("\u{220B}", span)),
+            "perp" => Ok(rel_op("\u{22A5}", span)),
+            "parallel" => Ok(rel_op("\u{2225}", span)),
+            "mid" => Ok(rel_op("\u{2223}", span)),
+            "models" => Ok(rel_op("\u{22A8}", span)),
+            "vdash" => Ok(rel_op("\u{22A2}", span)),
+            "dashv" => Ok(rel_op("\u{22A3}", span)),
             "to" | "rightarrow" => Ok(rel_op("\u{2192}", span)),
-            "infty" => Ok(Node::Ident {
-                text: "\u{221E}".to_string(),
-                variant: Some(MathVariant::Normal),
-                span,
-            }),
+            "leftarrow" | "gets" => Ok(rel_op("\u{2190}", span)),
+            "leftrightarrow" => Ok(rel_op("\u{2194}", span)),
+            "Rightarrow" | "implies" => Ok(rel_op("\u{21D2}", span)),
+            "Leftarrow" => Ok(rel_op("\u{21D0}", span)),
+            "Leftrightarrow" | "iff" => Ok(rel_op("\u{21D4}", span)),
+            "mapsto" => Ok(rel_op("\u{21A6}", span)),
+            "longmapsto" => Ok(rel_op("\u{27FC}", span)),
+            "uparrow" => Ok(rel_op("\u{2191}", span)),
+            "downarrow" => Ok(rel_op("\u{2193}", span)),
+            "updownarrow" => Ok(rel_op("\u{2195}", span)),
+            "infty" => Ok(ord_sym("\u{221E}", span)),
+            "forall" => Ok(ord_sym("\u{2200}", span)),
+            "exists" => Ok(ord_sym("\u{2203}", span)),
+            "nexists" => Ok(ord_sym("\u{2204}", span)),
+            "neg" | "lnot" => Ok(ord_sym("\u{00AC}", span)),
+            "emptyset" | "varnothing" => Ok(ord_sym("\u{2205}", span)),
+            "partial" => Ok(ord_sym("\u{2202}", span)),
+            "nabla" => Ok(ord_sym("\u{2207}", span)),
+            "angle" => Ok(ord_sym("\u{2220}", span)),
+            "triangle" => Ok(ord_sym("\u{25B3}", span)),
+            "square" => Ok(ord_sym("\u{25A1}", span)),
+            "dots" | "ldots" => Ok(ord_sym("\u{2026}", span)),
+            "cdots" => Ok(ord_sym("\u{22EF}", span)),
+            "vdots" => Ok(ord_sym("\u{22EE}", span)),
+            "ddots" => Ok(ord_sym("\u{22F1}", span)),
+            "prime" => Ok(ord_sym("\u{2032}", span)),
+            "hbar" => Ok(ord_sym("\u{210F}", span)),
+            "ell" => Ok(ord_sym("\u{2113}", span)),
+            "Re" => Ok(ord_sym("\u{211C}", span)),
+            "Im" => Ok(ord_sym("\u{2111}", span)),
+            "aleph" => Ok(ord_sym("\u{2135}", span)),
+            "top" => Ok(ord_sym("\u{22A4}", span)),
+            "bot" => Ok(ord_sym("\u{22A5}", span)),
+            "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan"
+            | "sinh" | "cosh" | "tanh" | "log" | "ln" | "lg" | "exp" | "arg" | "deg" | "dim"
+            | "hom" | "ker" | "bmod" => {
+                let mut op = OperatorNode::simple(name, span);
+                op.tex_class = Some(TexAtomClass::Op);
+                Ok(Node::Operator(op))
+            }
+            "lim" | "limsup" | "liminf" | "sup" | "inf" | "max" | "min" | "det" | "gcd"
+            | "Pr" => Ok(large_op(name, true, span)),
             "{" => {
                 let mut op = OperatorNode::simple("{", span);
                 op.tex_class = Some(TexAtomClass::Open);
@@ -721,7 +1102,7 @@ impl<'a> Parser<'a> {
 
     fn parse_environment(&mut self, depth: usize, start: usize) -> Result<Node, Error> {
         let env = self.parse_raw_braced()?;
-        let is_aligned = matches!(env.as_str(), "aligned" | "align" | "align*");
+        let is_aligned = matches!(env.as_str(), "aligned" | "align" | "align*" | "split");
         let col_aligns = if env == "array" {
             let spec = self.parse_raw_braced()?;
             spec.chars()
@@ -785,12 +1166,14 @@ impl<'a> Parser<'a> {
         }
 
         let span = Some(Span::new(start, self.pos));
+        let display_cells = is_aligned || matches!(env.as_str(), "gather" | "gather*");
         let table = Node::Table {
             rows,
             col_aligns,
             row_col_aligns: Vec::new(),
             row_aligns: Vec::new(),
             is_aligned,
+            display_cells,
             span,
         };
         match env.as_str() {
@@ -830,6 +1213,26 @@ impl<'a> Parser<'a> {
                 content: Box::new(table),
                 span,
             }),
+            "smallmatrix" => Ok(Node::Styled {
+                content: Box::new(table),
+                display_style: Some(DisplayStyle::Inline),
+                variant: None,
+                color: None,
+                font_size: None,
+                script_level: Some(ScriptLevelChange::Absolute(1)),
+                tex_class: None,
+                span,
+            }),
+            "gather" | "gather*" => Ok(Node::Styled {
+                content: Box::new(table),
+                display_style: Some(DisplayStyle::Display),
+                variant: None,
+                color: None,
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            }),
             _ => Ok(table),
         }
     }
@@ -853,6 +1256,38 @@ fn rel_op(text: &str, span: Option<Span>) -> Node {
     let mut op = OperatorNode::simple(text, span);
     op.tex_class = Some(TexAtomClass::Rel);
     Node::Operator(op)
+}
+
+fn ord_sym(text: &str, span: Option<Span>) -> Node {
+    Node::Ident {
+        text: text.to_string(),
+        variant: Some(MathVariant::Normal),
+        span,
+    }
+}
+
+fn parse_tex_length(s: &str) -> Option<Length> {
+    let t = s.trim();
+    let len = if let Some(v) = t.strip_suffix("em") {
+        v.trim().parse::<f32>().ok().map(Length::Em)
+    } else if let Some(v) = t.strip_suffix("mu") {
+        v.trim().parse::<f32>().ok().map(|m| Length::Em(m / 18.0))
+    } else if let Some(v) = t.strip_suffix("px") {
+        v.trim().parse::<f32>().ok().map(Length::Px)
+    } else if let Some(v) = t.strip_suffix("pt") {
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .map(|p| Length::Px(p * (96.0 / 72.0)))
+    } else if t == "0" {
+        Some(Length::Px(0.0))
+    } else {
+        None
+    }?;
+    match len {
+        Length::Em(v) | Length::Px(v) if v.is_finite() => Some(len),
+        _ => None,
+    }
 }
 
 fn lookup_greek(name: &str) -> Option<&'static str> {

@@ -247,6 +247,7 @@ pub(crate) enum Node {
         row_col_aligns: Vec<Vec<ColumnAlign>>,
         row_aligns: Vec<RowAlign>,
         is_aligned: bool,
+        display_cells: bool,
         span: Option<Span>,
     },
     Space {
@@ -266,6 +267,7 @@ pub(crate) enum Node {
         color: Option<String>,
         font_size: Option<Length>,
         script_level: Option<ScriptLevelChange>,
+        tex_class: Option<TexAtomClass>,
         span: Option<Span>,
     },
     Accent {

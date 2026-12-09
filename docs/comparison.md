@@ -43,5 +43,5 @@ This page summarizes how Mathrax compares against established third-party math r
 | `wide_accents_arrows_mathml` | mathml | display | ✅ SVG (w=180.9) | ✅ SVG |
 | `cases_binom_latex` | latex | display | ✅ SVG (w=292.7) | ✅ SVG |
 | `cases_binom_mathml` | mathml | display | ✅ SVG (w=292.7) | ✅ SVG |
-| `boxed_enclose_latex` | latex | display | ✅ SVG (w=146.1) | ✅ SVG |
+| `boxed_enclose_latex` | latex | display | ✅ SVG (w=155.7) | ✅ SVG |
 | `boxed_enclose_mathml` | mathml | display | ✅ SVG (w=172.2) | ✅ SVG |

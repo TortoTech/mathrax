@@ -17,9 +17,9 @@ pub use display::{DisplayItem, DisplayList, InkBounds, Metrics, PositionedGlyph}
 pub use error::{Diagnostic, DiagnosticLevel, Error, Span};
 pub use font::{FontFace, FontId, GlyphMetrics, MathConstants};
 pub use ir::{DisplayStyle, Formula, MathVariant};
-pub use layout::{layout, RenderOptions};
+pub use layout::{layout, layout_with_fallbacks, RenderOptions};
 #[cfg(feature = "svg")]
-pub use svg::to_svg;
+pub use svg::{to_svg, to_svg_fragment, to_svg_fragment_with_fonts, to_svg_with_fonts};
 
 /// Mathematical markup input supported by Mathrax.
 #[cfg(any(feature = "mathml", feature = "latex"))]
@@ -49,6 +49,18 @@ pub fn render(
     font: &FontFace<'_>,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
+    render_with_fallbacks(input, font, &[], options)
+}
+
+/// Parse and lay out a formula using `font` as the primary OpenType `MATH` font and
+/// `fallbacks` for characters missing from `font` (such as CJK or body text in `<mtext>`).
+#[cfg(any(feature = "mathml", feature = "latex"))]
+pub fn render_with_fallbacks(
+    input: MathInput<'_>,
+    font: &FontFace<'_>,
+    fallbacks: &[&FontFace<'_>],
+    options: &RenderOptions,
+) -> Result<DisplayList, Error> {
     let formula = parse(input)?;
-    layout(&formula, font, options)
+    layout_with_fallbacks(&formula, font, fallbacks, options)
 }

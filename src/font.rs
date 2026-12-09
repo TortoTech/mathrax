@@ -129,6 +129,74 @@ impl FontFace<'static> {
 }
 
 impl<'a> FontFace<'a> {
+    /// Load a regular OpenType/TrueType text font (no `MATH` table required) for use as a
+    /// fallback font in `<mtext>` / `\text{...}` (e.g. CJK or body text fonts).
+    pub fn from_text_slice(data: &'a [u8], face_index: u32) -> Result<Self, Error> {
+        let face = Face::parse(data, face_index).map_err(|e| Error::InvalidFont(e.to_string()))?;
+        let upem = f32::from(face.units_per_em()).max(1.0);
+        let constants = MathConstants {
+            script_scale_down: 0.7,
+            script_script_scale_down: 0.5,
+            axis_height: 0.25,
+            display_operator_min_height: 1.3,
+            min_connector_overlap: 0.05,
+            fraction_numerator_shift_up: 0.4,
+            fraction_numerator_display_style_shift_up: 0.68,
+            fraction_denominator_shift_down: 0.35,
+            fraction_denominator_display_style_shift_down: 0.69,
+            fraction_numerator_gap_min: 0.04,
+            fraction_num_display_style_gap_min: 0.12,
+            fraction_denominator_gap_min: 0.04,
+            fraction_denom_display_style_gap_min: 0.12,
+            fraction_rule_thickness: 0.04,
+            stack_top_shift_up: 0.44,
+            stack_top_display_style_shift_up: 0.68,
+            stack_bottom_shift_down: 0.35,
+            stack_bottom_display_style_shift_down: 0.69,
+            stack_gap_min: 0.12,
+            stack_display_style_gap_min: 0.28,
+            superscript_shift_up: 0.36,
+            superscript_shift_up_cramped: 0.29,
+            superscript_bottom_min: 0.11,
+            superscript_baseline_drop_max: 0.39,
+            subscript_shift_down: 0.25,
+            subscript_top_max: 0.34,
+            subscript_baseline_drop_min: 0.05,
+            sub_superscript_gap_min: 0.16,
+            superscript_bottom_max_with_subscript: 0.34,
+            space_after_script: 0.05,
+            upper_limit_gap_min: 0.2,
+            upper_limit_baseline_rise_min: 0.11,
+            lower_limit_gap_min: 0.2,
+            lower_limit_baseline_drop_min: 0.6,
+            radical_vertical_gap: 0.05,
+            radical_display_style_vertical_gap: 0.05,
+            radical_rule_thickness: 0.04,
+            radical_extra_ascender: 0.04,
+            radical_kern_before_degree: 0.28,
+            radical_kern_after_degree: -0.56,
+            radical_degree_bottom_raise_percent: 0.6,
+            accent_base_height: 0.45,
+            flattened_accent_base_height: 0.66,
+            overbar_vertical_gap: 0.12,
+            overbar_rule_thickness: 0.04,
+            overbar_extra_ascender: 0.04,
+            underbar_vertical_gap: 0.12,
+            underbar_rule_thickness: 0.04,
+            underbar_extra_descender: 0.04,
+            stretch_stack_top_shift_up: 0.11,
+            stretch_stack_bottom_shift_down: 0.6,
+            stretch_stack_gap_above_min: 0.2,
+            stretch_stack_gap_below_min: 0.2,
+        };
+        Ok(Self {
+            id: FontId(NEXT_FONT_ID.fetch_add(1, Ordering::Relaxed)),
+            face,
+            units_per_em: upem,
+            constants,
+        })
+    }
+
     /// Parse an OpenType font from bytes and load its `MATH` table.
     pub fn from_slice(data: &'a [u8], face_index: u32) -> Result<Self, Error> {
         let face = Face::parse(data, face_index).map_err(|e| Error::InvalidFont(e.to_string()))?;

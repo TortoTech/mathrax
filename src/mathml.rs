@@ -650,6 +650,7 @@ fn lower_element(
                 row_col_aligns,
                 row_aligns,
                 is_aligned: false,
+                display_cells: false,
                 span,
             })
         }
@@ -694,6 +695,7 @@ fn lower_element(
                 color,
                 font_size,
                 script_level,
+                tex_class: None,
                 span,
             })
         }

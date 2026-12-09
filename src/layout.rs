@@ -2,7 +2,7 @@ use ttf_parser::GlyphId;
 
 use crate::display::{DisplayItem, DisplayList, InkBounds, Metrics, PositionedGlyph};
 use crate::error::{Diagnostic, Error};
-use crate::font::FontFace;
+use crate::font::{FontFace, FontId};
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
     MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, RowAlign, ScriptLevelChange,
@@ -31,8 +31,8 @@ impl Default for RenderOptions {
     }
 }
 
-#[derive(Debug, Clone)]
-struct LayoutContext {
+#[derive(Clone)]
+struct LayoutContext<'a> {
     base_font_size: f32,
     font_size: f32,
     display_style: DisplayStyle,
@@ -42,9 +42,10 @@ struct LayoutContext {
     color: Option<String>,
     input_kind: InputKind,
     suppress_op_spacing: bool,
+    fallbacks: &'a [&'a FontFace<'a>],
 }
 
-impl LayoutContext {
+impl<'a> LayoutContext<'a> {
     fn scale_for_level(font: &FontFace<'_>, level: u8) -> f32 {
         match level {
             0 => 1.0,
@@ -72,6 +73,7 @@ impl LayoutContext {
             color: self.color.clone(),
             input_kind: self.input_kind,
             suppress_op_spacing: false,
+            fallbacks: self.fallbacks,
         }
     }
 
@@ -161,6 +163,7 @@ impl LayoutContext {
 #[derive(Debug, Clone)]
 enum BoxItem {
     Glyph {
+        font_id: Option<FontId>,
         glyph_id: GlyphId,
         font_size: f32,
         x: f32,
@@ -230,6 +233,17 @@ pub fn layout(
     font: &FontFace<'_>,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
+    layout_with_fallbacks(formula, font, &[], options)
+}
+
+/// Lay out a parsed `Formula` with a primary OpenType `MATH` font and optional fallback fonts
+/// (e.g. text/CJK fonts loaded via `FontFace::from_text_slice`) for missing glyphs.
+pub fn layout_with_fallbacks(
+    formula: &Formula,
+    font: &FontFace<'_>,
+    fallbacks: &[&FontFace<'_>],
+    options: &RenderOptions,
+) -> Result<DisplayList, Error> {
     let ctx = LayoutContext {
         base_font_size: options.font_size.max(1.0),
         font_size: options.font_size.max(1.0),
@@ -240,6 +254,7 @@ pub fn layout(
         color: options.color.clone(),
         input_kind: formula.input_kind,
         suppress_op_spacing: false,
+        fallbacks,
     };
 
     let mut diagnostics = formula.diagnostics.clone();
@@ -247,7 +262,7 @@ pub fn layout(
 
     let mut items = Vec::new();
     let mut ink = InkBounds::empty();
-    flatten_box(&root_box, 0.0, 0.0, font, &mut items, &mut ink)?;
+    flatten_box(&root_box, 0.0, 0.0, font, fallbacks, &mut items, &mut ink)?;
 
     let metrics = Metrics {
         advance_width: root_box.width,
@@ -320,12 +335,14 @@ fn flatten_box(
     ox: f32,
     oy: f32,
     font: &FontFace<'_>,
+    fallbacks: &[&FontFace<'_>],
     out: &mut Vec<DisplayItem>,
     ink: &mut InkBounds,
 ) -> Result<(), Error> {
     for item in &b.items {
         match item {
             BoxItem::Glyph {
+                font_id: item_font_id,
                 glyph_id,
                 font_size,
                 x,
@@ -334,7 +351,11 @@ fn flatten_box(
             } => {
                 let gx = ox + x;
                 let gy = oy + y;
-                let m = font.glyph_metrics(*glyph_id, *font_size);
+                let resolved_font = item_font_id
+                    .and_then(|id| fallbacks.iter().copied().find(|f| f.id() == id))
+                    .unwrap_or(font);
+                let resolved_font_id = resolved_font.id();
+                let m = resolved_font.glyph_metrics(*glyph_id, *font_size);
                 ink.include_rect(gx + m.x_min, gy - m.ascent, gx + m.x_max, gy + m.descent);
 
                 let pg = PositionedGlyph {
@@ -349,7 +370,7 @@ fn flatten_box(
                     glyphs,
                 }) = out.last_mut()
                 {
-                    if *font_id == font.id()
+                    if *font_id == resolved_font_id
                         && (*run_size - *font_size).abs() < 1e-4
                         && *run_color == *color
                     {
@@ -358,7 +379,7 @@ fn flatten_box(
                     }
                 }
                 out.push(DisplayItem::GlyphRun {
-                    font_id: font.id(),
+                    font_id: resolved_font_id,
                     font_size: *font_size,
                     color: color.clone(),
                     glyphs: vec![pg],
@@ -430,7 +451,7 @@ fn flatten_box(
                 });
             }
             BoxItem::SubBox { x, y, inner } => {
-                flatten_box(inner, ox + x, oy + y, font, out, ink)?;
+                flatten_box(inner, ox + x, oy + y, font, fallbacks, out, ink)?;
             }
         }
     }
@@ -498,6 +519,7 @@ fn layout_node(
             row_col_aligns,
             row_aligns,
             is_aligned,
+            display_cells,
             ..
         } => layout_table(
             rows,
@@ -505,6 +527,7 @@ fn layout_node(
             row_col_aligns,
             row_aligns,
             *is_aligned,
+            *display_cells,
             font,
             ctx,
             diags,
@@ -538,6 +561,7 @@ fn layout_node(
             font_size,
             script_level,
             span,
+            ..
         } => {
             let next = ctx.with_style(
                 font,
@@ -622,8 +646,18 @@ fn layout_text(
             Some(v) => map_math_variant(ch, v),
             None => ch,
         };
-        let glyph = font.glyph_index(mapped).or_else(|| font.glyph_index(ch));
-        let Some(gid) = glyph else {
+        let resolved = font
+            .glyph_index(mapped)
+            .or_else(|| font.glyph_index(ch))
+            .map(|gid| (None, font, gid))
+            .or_else(|| {
+                ctx.fallbacks.iter().copied().find_map(|fb| {
+                    fb.glyph_index(mapped)
+                        .or_else(|| fb.glyph_index(ch))
+                        .map(|gid| (Some(fb.id()), fb, gid))
+                })
+            });
+        let Some((fb_id, resolved_font, gid)) = resolved else {
             diags.push(Diagnostic::unsupported(
                 format!("missing glyph for U+{:04X} '{ch}'", ch as u32),
                 None,
@@ -632,10 +666,11 @@ fn layout_text(
             last_ic = 0.0;
             continue;
         };
-        let m = font.glyph_metrics(gid, ctx.font_size);
+        let m = resolved_font.glyph_metrics(gid, ctx.font_size);
         b.ascent = b.ascent.max(m.ascent);
         b.descent = b.descent.max(m.descent);
         b.items.push(BoxItem::Glyph {
+            font_id: fb_id,
             glyph_id: gid,
             font_size: ctx.font_size,
             x: cursor_x,
@@ -748,6 +783,11 @@ fn node_tex_class(node: &Node) -> TexAtomClass {
             _ => TexAtomClass::Ord,
         }),
         Node::Scripts { base, .. } => node_tex_class(base),
+        Node::Styled {
+            tex_class: Some(tc),
+            ..
+        } => *tc,
+        Node::Styled { content, .. } => node_tex_class(content),
         Node::Fenced { .. } => TexAtomClass::Inner,
         Node::StretchyOp { .. } => TexAtomClass::Rel,
         _ => TexAtomClass::Ord,
@@ -807,11 +847,11 @@ fn is_space_like(node: &Node) -> bool {
     }
 }
 
-fn embellished_operator_with_ctx<'a>(
+fn embellished_operator_with_ctx<'a, 'f>(
     node: &'a Node,
     font: &FontFace<'_>,
-    ctx: &LayoutContext,
-) -> Option<(&'a OperatorNode, LayoutContext)> {
+    ctx: &LayoutContext<'f>,
+) -> Option<(&'a OperatorNode, LayoutContext<'f>)> {
     match node {
         Node::Operator(op) => Some((op, ctx.clone())),
         Node::StretchyOp { op, .. } => Some((op, ctx.clone())),
@@ -938,16 +978,48 @@ fn layout_row_mathml(
     row
 }
 
+fn flatten_tex_row<'a, 'f>(
+    nodes: &'a [Node],
+    ctx: &LayoutContext<'f>,
+    out: &mut Vec<(&'a Node, LayoutContext<'f>)>,
+) {
+    for n in nodes {
+        if let Node::Styled {
+            content,
+            display_style: None,
+            variant: None,
+            color: Some(c),
+            font_size: None,
+            script_level: None,
+            tex_class: None,
+            ..
+        } = n
+        {
+            let mut next = ctx.clone();
+            next.color = Some(c.clone());
+            match content.as_ref() {
+                Node::Row(inner) => flatten_tex_row(inner, &next, out),
+                other => flatten_tex_row(std::slice::from_ref(other), &next, out),
+            }
+        } else {
+            out.push((n, ctx.clone()));
+        }
+    }
+}
+
 fn layout_row_tex(
     children: &[Node],
     font: &FontFace<'_>,
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
+    let mut flat = Vec::with_capacity(children.len());
+    flatten_tex_row(children, ctx, &mut flat);
+
     // Resolve TeX atom classes (skipping explicit Space glue) with Bin -> Ord conversion.
-    let mut classes: Vec<Option<TexAtomClass>> = children
+    let mut classes: Vec<Option<TexAtomClass>> = flat
         .iter()
-        .map(|n| match n {
+        .map(|(n, _)| match n {
             Node::Space { .. } => None,
             _ => Some(node_tex_class(n)),
         })
@@ -981,15 +1053,15 @@ fn layout_row_tex(
     let mut row = LayoutBox::empty();
     let mut cursor_x = 0.0_f32;
     let mut prev_atom: Option<TexAtomClass> = None;
-    for (i, child) in children.iter().enumerate() {
+    for (i, (child, child_ctx)) in flat.iter().enumerate() {
         if let Some(curr_class) = classes[i] {
             if let Some(prev_class) = prev_atom {
-                let sp = tex_inter_atom_space(prev_class, curr_class, ctx.script_level);
-                cursor_x += sp * ctx.font_size;
+                let sp = tex_inter_atom_space(prev_class, curr_class, child_ctx.script_level);
+                cursor_x += sp * child_ctx.font_size;
             }
             prev_atom = Some(curr_class);
         }
-        let b = layout_node(child, font, ctx, diags);
+        let b = layout_node(child, font, child_ctx, diags);
         let w = b.width;
         row.push_box(cursor_x, 0.0, b);
         cursor_x += w;
@@ -1037,6 +1109,7 @@ fn layout_operator(
                 b.descent = (m.descent + shift_y).max(0.0);
                 b.italic_correction = m.italic_correction;
                 b.items.push(BoxItem::Glyph {
+                    font_id: None,
                     glyph_id: chosen,
                     font_size: ctx.font_size,
                     x: 0.0,
@@ -1429,6 +1502,7 @@ fn centered_single_glyph(
     b.descent = (m.descent + shift_y).max(0.0);
     b.italic_correction = m.italic_correction;
     b.items.push(BoxItem::Glyph {
+        font_id: None,
         glyph_id: gid,
         font_size: ctx.font_size,
         x: 0.0,
@@ -1557,6 +1631,7 @@ fn build_vertical_assembly(
         out.ascent = out.ascent.max(m.ascent - baseline_y);
         out.descent = out.descent.max(m.descent + baseline_y);
         out.items.push(BoxItem::Glyph {
+            font_id: None,
             glyph_id: part.glyph,
             font_size: size,
             x: 0.0,
@@ -1618,6 +1693,7 @@ fn single_glyph_box(gid: GlyphId, font: &FontFace<'_>, ctx: &LayoutContext) -> L
     b.descent = m.descent;
     b.italic_correction = m.italic_correction;
     b.items.push(BoxItem::Glyph {
+        font_id: None,
         glyph_id: gid,
         font_size: ctx.font_size,
         x: 0.0,
@@ -1645,6 +1721,7 @@ fn build_horizontal_assembly(
         out.ascent = out.ascent.max(m.ascent);
         out.descent = out.descent.max(m.descent);
         out.items.push(BoxItem::Glyph {
+            font_id: None,
             glyph_id: part.glyph,
             font_size: size,
             x: cur_x,
@@ -1665,7 +1742,11 @@ fn build_horizontal_assembly(
 fn single_glyph_in_box(b: &LayoutBox) -> Option<GlyphId> {
     if b.items.len() == 1 {
         match &b.items[0] {
-            BoxItem::Glyph { glyph_id, .. } => Some(*glyph_id),
+            BoxItem::Glyph {
+                font_id: None,
+                glyph_id,
+                ..
+            } => Some(*glyph_id),
             BoxItem::SubBox { inner, .. } => single_glyph_in_box(inner),
             _ => None,
         }
@@ -1921,6 +2002,7 @@ fn layout_table(
     row_col_aligns: &[Vec<ColumnAlign>],
     row_aligns: &[RowAlign],
     is_aligned: bool,
+    display_cells: bool,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
@@ -1929,7 +2011,7 @@ fn layout_table(
         return LayoutBox::empty();
     }
     let cell_ctx = LayoutContext {
-        display_style: if is_aligned {
+        display_style: if display_cells {
             DisplayStyle::Display
         } else {
             DisplayStyle::Inline
@@ -2246,11 +2328,41 @@ fn layout_enclose(
     let has_bottom = notations
         .iter()
         .any(|n| matches!(n, EncloseNotation::Box | EncloseNotation::Bottom));
+    let has_diag = notations.iter().any(|n| {
+        matches!(
+            n,
+            EncloseNotation::UpDiagonalStrike | EncloseNotation::DownDiagonalStrike
+        )
+    });
 
-    let left_pad = if has_left { pad + t } else { 0.0 };
-    let right_pad = if has_right { pad + t } else { 0.0 };
-    let top_pad = if has_top { pad + t } else { 0.0 };
-    let bottom_pad = if has_bottom { pad + t } else { 0.0 };
+    let left_pad = if has_left {
+        pad + t
+    } else if has_diag {
+        pad
+    } else {
+        0.0
+    };
+    let right_pad = if has_right {
+        pad + t
+    } else if has_diag {
+        pad
+    } else {
+        0.0
+    };
+    let top_pad = if has_top {
+        pad + t
+    } else if has_diag {
+        pad
+    } else {
+        0.0
+    };
+    let bottom_pad = if has_bottom {
+        pad + t
+    } else if has_diag {
+        pad
+    } else {
+        0.0
+    };
 
     let total_w = left_pad + inner.width + right_pad;
     let total_asc = inner.ascent + top_pad;
