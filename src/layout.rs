@@ -1,0 +1,1189 @@
+use ttf_parser::GlyphId;
+
+use crate::display::{DisplayItem, DisplayList, InkBounds, Metrics, PositionedGlyph};
+use crate::error::{Diagnostic, Error};
+use crate::font::FontFace;
+use crate::ir::{
+    ColumnAlign, DisplayStyle, Formula, InputKind, LimitsMode, MathVariant, Node, OperatorForm,
+    OperatorNode, TexAtomClass,
+};
+use crate::unicode_math::map_math_variant;
+
+/// Options controlling formula layout.
+#[derive(Debug, Clone)]
+pub struct RenderOptions {
+    /// Base font size in logical units (e.g. px or pt).
+    pub font_size: f32,
+    /// Display (block) or Inline style.
+    pub display_style: DisplayStyle,
+    /// Optional default foreground color (CSS color string, e.g. `"#000"`).
+    pub color: Option<String>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            font_size: 16.0,
+            display_style: DisplayStyle::Inline,
+            color: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LayoutContext {
+    base_font_size: f32,
+    font_size: f32,
+    display_style: DisplayStyle,
+    script_level: u8,
+    cramped: bool,
+    variant: Option<MathVariant>,
+    color: Option<String>,
+    input_kind: InputKind,
+}
+
+impl LayoutContext {
+    fn scale_for_level(font: &FontFace<'_>, level: u8) -> f32 {
+        match level {
+            0 => 1.0,
+            1 => font.constants().script_scale_down,
+            _ => font.constants().script_script_scale_down,
+        }
+    }
+
+    fn with_script_level(&self, font: &FontFace<'_>, level: u8, cramped: bool) -> Self {
+        let clamped = level.min(2);
+        Self {
+            base_font_size: self.base_font_size,
+            font_size: self.base_font_size * Self::scale_for_level(font, clamped),
+            display_style: DisplayStyle::Inline,
+            script_level: clamped,
+            cramped,
+            variant: self.variant,
+            color: self.color.clone(),
+            input_kind: self.input_kind,
+        }
+    }
+
+    fn for_fraction_part(&self, font: &FontFace<'_>, is_denominator: bool) -> Self {
+        let cramped = self.cramped || is_denominator;
+        if self.display_style == DisplayStyle::Display && self.script_level == 0 {
+            Self {
+                display_style: DisplayStyle::Inline,
+                cramped,
+                ..self.clone()
+            }
+        } else {
+            self.with_script_level(font, self.script_level.saturating_add(1), cramped)
+        }
+    }
+
+    fn for_script(&self, font: &FontFace<'_>, is_sub: bool) -> Self {
+        self.with_script_level(font, self.script_level.saturating_add(1), self.cramped || is_sub)
+    }
+
+    fn cramped(&self) -> Self {
+        Self {
+            cramped: true,
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum BoxItem {
+    Glyph {
+        glyph_id: GlyphId,
+        font_size: f32,
+        x: f32,
+        y: f32,
+        color: Option<String>,
+    },
+    Rect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: Option<String>,
+    },
+    SubBox {
+        x: f32,
+        y: f32,
+        inner: LayoutBox,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+struct LayoutBox {
+    width: f32,
+    ascent: f32,
+    descent: f32,
+    italic_correction: f32,
+    items: Vec<BoxItem>,
+}
+
+impl LayoutBox {
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn push_box(&mut self, x: f32, y: f32, inner: LayoutBox) {
+        self.ascent = self.ascent.max(inner.ascent - y);
+        self.descent = self.descent.max(inner.descent + y);
+        self.width = self.width.max(x + inner.width);
+        self.items.push(BoxItem::SubBox { x, y, inner });
+    }
+
+    fn push_rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: Option<String>) {
+        self.ascent = self.ascent.max(-y);
+        self.descent = self.descent.max(y + height);
+        self.width = self.width.max(x + width);
+        self.items.push(BoxItem::Rect {
+            x,
+            y,
+            width,
+            height,
+            color,
+        });
+    }
+}
+
+/// Lay out a parsed `Formula` with the given OpenType `MATH` font and options.
+pub fn layout(
+    formula: &Formula,
+    font: &FontFace<'_>,
+    options: &RenderOptions,
+) -> Result<DisplayList, Error> {
+    let ctx = LayoutContext {
+        base_font_size: options.font_size.max(1.0),
+        font_size: options.font_size.max(1.0),
+        display_style: options.display_style,
+        script_level: 0,
+        cramped: false,
+        variant: None,
+        color: options.color.clone(),
+        input_kind: formula.input_kind,
+    };
+
+    let mut diagnostics = formula.diagnostics.clone();
+    let root_box = layout_node(&formula.root, font, &ctx, &mut diagnostics);
+
+    let mut items = Vec::new();
+    let mut ink = InkBounds::empty();
+    flatten_box(&root_box, 0.0, 0.0, font, &mut items, &mut ink);
+
+    Ok(DisplayList {
+        metrics: Metrics {
+            advance_width: root_box.width,
+            ascent: root_box.ascent,
+            descent: root_box.descent,
+        },
+        ink_bounds: ink.normalized(),
+        items,
+        diagnostics,
+    })
+}
+
+fn flatten_box(
+    b: &LayoutBox,
+    ox: f32,
+    oy: f32,
+    font: &FontFace<'_>,
+    out: &mut Vec<DisplayItem>,
+    ink: &mut InkBounds,
+) {
+    for item in &b.items {
+        match item {
+            BoxItem::Glyph {
+                glyph_id,
+                font_size,
+                x,
+                y,
+                color,
+            } => {
+                let gx = ox + x;
+                let gy = oy + y;
+                let m = font.glyph_metrics(*glyph_id, *font_size);
+                ink.include_rect(gx + m.x_min, gy - m.ascent, gx + m.x_max, gy + m.descent);
+
+                let pg = PositionedGlyph {
+                    glyph_id: glyph_id.0,
+                    x: gx,
+                    y: gy,
+                };
+                if let Some(DisplayItem::GlyphRun {
+                    font_id,
+                    font_size: run_size,
+                    color: run_color,
+                    glyphs,
+                }) = out.last_mut()
+                {
+                    if *font_id == font.id()
+                        && (*run_size - *font_size).abs() < 1e-4
+                        && *run_color == *color
+                    {
+                        glyphs.push(pg);
+                        continue;
+                    }
+                }
+                out.push(DisplayItem::GlyphRun {
+                    font_id: font.id(),
+                    font_size: *font_size,
+                    color: color.clone(),
+                    glyphs: vec![pg],
+                });
+            }
+            BoxItem::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => {
+                let rx = ox + x;
+                let ry = oy + y;
+                ink.include_rect(rx, ry, rx + width, ry + height);
+                out.push(DisplayItem::Rect {
+                    x: rx,
+                    y: ry,
+                    width: *width,
+                    height: *height,
+                    color: color.clone(),
+                });
+            }
+            BoxItem::SubBox { x, y, inner } => {
+                flatten_box(inner, ox + x, oy + y, font, out, ink);
+            }
+        }
+    }
+}
+
+fn layout_node(
+    node: &Node,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    match node {
+        Node::Row(children) => layout_row(children, font, ctx, diags),
+        Node::Ident { text, variant, .. } => {
+            let effective_variant = variant.or(ctx.variant).unwrap_or_else(|| {
+                if text.chars().count() == 1 {
+                    MathVariant::Italic
+                } else {
+                    MathVariant::Normal
+                }
+            });
+            layout_text(text, Some(effective_variant), font, ctx, diags)
+        }
+        Node::Number { text, .. } => layout_text(text, ctx.variant, font, ctx, diags),
+        Node::Text { text, .. } => layout_text(text, Some(MathVariant::Normal), font, ctx, diags),
+        Node::Operator(op) => layout_operator(op, None, font, ctx, diags),
+        Node::Fraction {
+            num,
+            den,
+            line_thickness_em,
+            ..
+        } => layout_fraction(num, den, *line_thickness_em, font, ctx, diags),
+        Node::Radical {
+            radicand, index, ..
+        } => layout_radical(radicand, index.as_deref(), font, ctx, diags),
+        Node::Scripts {
+            base,
+            sub,
+            sup,
+            limits,
+            ..
+        } => layout_scripts(base, sub.as_deref(), sup.as_deref(), *limits, font, ctx, diags),
+        Node::Fenced {
+            open,
+            close,
+            content,
+            ..
+        } => layout_fenced(open.as_deref(), close.as_deref(), content, font, ctx, diags),
+        Node::Table {
+            rows, col_aligns, ..
+        } => layout_table(rows, col_aligns, font, ctx, diags),
+        Node::Space { width_em, .. } => LayoutBox {
+            width: (*width_em * ctx.font_size).max(0.0),
+            ..LayoutBox::empty()
+        },
+        Node::Phantom { content, .. } => {
+            let inner = layout_node(content, font, ctx, diags);
+            LayoutBox {
+                width: inner.width,
+                ascent: inner.ascent,
+                descent: inner.descent,
+                italic_correction: inner.italic_correction,
+                items: Vec::new(),
+            }
+        }
+        Node::Styled {
+            content,
+            display_style,
+            variant,
+            color,
+            ..
+        } => {
+            let next = LayoutContext {
+                display_style: display_style.unwrap_or(ctx.display_style),
+                variant: variant.or(ctx.variant),
+                color: color.clone().or_else(|| ctx.color.clone()),
+                ..ctx.clone()
+            };
+            layout_node(content, font, &next, diags)
+        }
+    }
+}
+
+fn layout_text(
+    text: &str,
+    variant: Option<MathVariant>,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let mut b = LayoutBox::empty();
+    let mut cursor_x = 0.0_f32;
+    let mut last_ic = 0.0_f32;
+    for ch in text.chars() {
+        let mapped = match variant {
+            Some(v) => map_math_variant(ch, v),
+            None => ch,
+        };
+        let glyph = font.glyph_index(mapped).or_else(|| font.glyph_index(ch));
+        let Some(gid) = glyph else {
+            diags.push(Diagnostic::unsupported(
+                format!("missing glyph for U+{:04X} '{ch}'", ch as u32),
+                None,
+            ));
+            cursor_x += ctx.font_size * 0.5;
+            last_ic = 0.0;
+            continue;
+        };
+        let m = font.glyph_metrics(gid, ctx.font_size);
+        b.ascent = b.ascent.max(m.ascent);
+        b.descent = b.descent.max(m.descent);
+        b.items.push(BoxItem::Glyph {
+            glyph_id: gid,
+            font_size: ctx.font_size,
+            x: cursor_x,
+            y: 0.0,
+            color: ctx.color.clone(),
+        });
+        cursor_x += m.advance;
+        last_ic = m.italic_correction;
+    }
+    b.width = cursor_x;
+    b.italic_correction = last_ic;
+    b
+}
+
+/// MathML operator dictionary entry (in `em` units).
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+struct OpDictEntry {
+    lspace: f32,
+    rspace: f32,
+    stretchy: bool,
+    largeop: bool,
+    movablelimits: bool,
+}
+
+fn mathml_op_dict(text: &str, form: OperatorForm) -> OpDictEntry {
+    let thin = 3.0 / 18.0;
+    let med = 4.0 / 18.0;
+    let thick = 5.0 / 18.0;
+    match (text, form) {
+        ("+" | "-" | "\u{2212}" | "\u{00B1}", OperatorForm::Prefix) => OpDictEntry {
+            lspace: 0.0,
+            rspace: 0.0,
+            stretchy: false,
+            largeop: false,
+            movablelimits: false,
+        },
+        ("+" | "-" | "\u{2212}" | "\u{00B1}" | "\u{00D7}" | "\u{00B7}", _) => OpDictEntry {
+            lspace: med,
+            rspace: med,
+            stretchy: false,
+            largeop: false,
+            movablelimits: false,
+        },
+        ("=" | "<" | ">" | "\u{2264}" | "\u{2265}" | "\u{2260}" | "\u{2248}" | "\u{2192}", _) => {
+            OpDictEntry {
+                lspace: thick,
+                rspace: thick,
+                stretchy: false,
+                largeop: false,
+                movablelimits: false,
+            }
+        }
+        ("\u{2211}" | "\u{220F}", _) => OpDictEntry {
+            lspace: 0.0,
+            rspace: thin,
+            stretchy: false,
+            largeop: true,
+            movablelimits: true,
+        },
+        ("\u{222B}", _) => OpDictEntry {
+            lspace: 0.0,
+            rspace: thin,
+            stretchy: false,
+            largeop: true,
+            movablelimits: false,
+        },
+        ("(" | "[" | "{" | "\u{2308}" | "\u{230A}" | "\u{27E8}", _) => OpDictEntry {
+            lspace: 0.0,
+            rspace: 0.0,
+            stretchy: true,
+            largeop: false,
+            movablelimits: false,
+        },
+        (")" | "]" | "}" | "\u{2309}" | "\u{230B}" | "\u{27E9}" | "|", _) => OpDictEntry {
+            lspace: 0.0,
+            rspace: 0.0,
+            stretchy: true,
+            largeop: false,
+            movablelimits: false,
+        },
+        ("," | ";", _) => OpDictEntry {
+            lspace: 0.0,
+            rspace: thin,
+            stretchy: false,
+            largeop: false,
+            movablelimits: false,
+        },
+        _ => OpDictEntry {
+            lspace: 0.0,
+            rspace: 0.0,
+            stretchy: false,
+            largeop: false,
+            movablelimits: false,
+        },
+    }
+}
+
+fn node_tex_class(node: &Node) -> TexAtomClass {
+    match node {
+        Node::Operator(op) => op.tex_class.unwrap_or_else(|| match op.text.as_str() {
+            "+" | "-" | "\u{2212}" | "\u{00B1}" | "\u{00D7}" | "\u{00B7}" => TexAtomClass::Bin,
+            "=" | "<" | ">" | "\u{2264}" | "\u{2265}" | "\u{2260}" | "\u{2248}" | "\u{2192}" => {
+                TexAtomClass::Rel
+            }
+            "\u{2211}" | "\u{220F}" | "\u{222B}" => TexAtomClass::Op,
+            "(" | "[" | "{" => TexAtomClass::Open,
+            ")" | "]" | "}" => TexAtomClass::Close,
+            "," | ";" => TexAtomClass::Punct,
+            _ => TexAtomClass::Ord,
+        }),
+        Node::Scripts { base, .. } => node_tex_class(base),
+        Node::Fenced { .. } => TexAtomClass::Inner,
+        _ => TexAtomClass::Ord,
+    }
+}
+
+fn tex_inter_atom_space(left: TexAtomClass, right: TexAtomClass, script_level: u8) -> f32 {
+    let thin = 3.0 / 18.0;
+    let med = if script_level == 0 { 4.0 / 18.0 } else { 0.0 };
+    let thick = if script_level == 0 { 5.0 / 18.0 } else { 0.0 };
+    use TexAtomClass::*;
+    match (left, right) {
+        (Ord, Op) | (Op, Ord) | (Op, Op) | (Close, Op) | (Inner, Op) => thin,
+        (Ord, Bin) | (Bin, Ord) | (Bin, Op) | (Bin, Open) | (Bin, Inner) | (Close, Bin)
+        | (Inner, Bin) => med,
+        (Ord, Rel) | (Rel, Ord) | (Rel, Op) | (Rel, Open) | (Rel, Inner) | (Close, Rel)
+        | (Inner, Rel) => thick,
+        (Punct, Ord) | (Punct, Op) | (Punct, Rel) | (Punct, Open) | (Punct, Close)
+        | (Punct, Punct) | (Punct, Inner) => thin,
+        (Inner, Ord) | (Inner, Open) | (Inner, Punct) | (Inner, Inner) => thin,
+        _ => 0.0,
+    }
+}
+
+fn layout_row(
+    children: &[Node],
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    if children.is_empty() {
+        return LayoutBox::empty();
+    }
+
+    match ctx.input_kind {
+        InputKind::MathMl | InputKind::Programmatic => layout_row_mathml(children, font, ctx, diags),
+        InputKind::Latex => layout_row_tex(children, font, ctx, diags),
+    }
+}
+
+fn layout_row_mathml(
+    children: &[Node],
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let mut row = LayoutBox::empty();
+    let mut cursor_x = 0.0_f32;
+    let n = children.len();
+
+    for (i, child) in children.iter().enumerate() {
+        let inferred_form = if n == 1 {
+            OperatorForm::Infix
+        } else if i == 0 {
+            OperatorForm::Prefix
+        } else if i + 1 == n {
+            OperatorForm::Postfix
+        } else {
+            OperatorForm::Infix
+        };
+
+        let (lspace, rspace, b) = if let Node::Operator(op) = child {
+            let form = op.form.unwrap_or(inferred_form);
+            let dict = mathml_op_dict(&op.text, form);
+            let ls = op
+                .lspace_em
+                .unwrap_or(if ctx.script_level == 0 { dict.lspace } else { 0.0 });
+            let rs = op
+                .rspace_em
+                .unwrap_or(if ctx.script_level == 0 { dict.rspace } else { 0.0 });
+            (
+                ls * ctx.font_size,
+                rs * ctx.font_size,
+                layout_operator(op, Some(form), font, ctx, diags),
+            )
+        } else {
+            (0.0, 0.0, layout_node(child, font, ctx, diags))
+        };
+
+        cursor_x += lspace;
+        let w = b.width;
+        row.push_box(cursor_x, 0.0, b);
+        cursor_x += w + rspace;
+    }
+    row.width = cursor_x;
+    row
+}
+
+fn layout_row_tex(
+    children: &[Node],
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    // Resolve TeX atom classes with Bin -> Ord conversion.
+    let mut classes: Vec<TexAtomClass> = children.iter().map(node_tex_class).collect();
+    for i in 0..classes.len() {
+        if classes[i] == TexAtomClass::Bin {
+            let prev_forces_ord = i == 0
+                || matches!(
+                    classes[i - 1],
+                    TexAtomClass::Bin
+                        | TexAtomClass::Op
+                        | TexAtomClass::Rel
+                        | TexAtomClass::Open
+                        | TexAtomClass::Punct
+                );
+            let next_forces_ord = i + 1 == classes.len()
+                || matches!(
+                    classes[i + 1],
+                    TexAtomClass::Rel | TexAtomClass::Close | TexAtomClass::Punct
+                );
+            if prev_forces_ord || next_forces_ord {
+                classes[i] = TexAtomClass::Ord;
+            }
+        }
+    }
+
+    let mut row = LayoutBox::empty();
+    let mut cursor_x = 0.0_f32;
+    for (i, child) in children.iter().enumerate() {
+        if i > 0 {
+            let sp = tex_inter_atom_space(classes[i - 1], classes[i], ctx.script_level);
+            cursor_x += sp * ctx.font_size;
+        }
+        let b = layout_node(child, font, ctx, diags);
+        let w = b.width;
+        row.push_box(cursor_x, 0.0, b);
+        cursor_x += w;
+    }
+    row.width = cursor_x;
+    row
+}
+
+fn layout_operator(
+    op: &OperatorNode,
+    form: Option<OperatorForm>,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let f = form.or(op.form).unwrap_or(OperatorForm::Infix);
+    let dict = mathml_op_dict(&op.text, f);
+    let is_largeop = op.largeop.unwrap_or(dict.largeop);
+
+    // Display-style large operator (e.g. \sum, \int) uses OpenType vertical variant.
+    if is_largeop && ctx.display_style == DisplayStyle::Display && ctx.script_level == 0 {
+        let mut chars = op.text.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            if let Some(base_gid) = font.glyph_index(ch) {
+                let min_h = font.constants().display_operator_min_height;
+                let variants = font.vertical_variants(base_gid);
+                let chosen = variants
+                    .iter()
+                    .find(|(_, adv)| *adv >= min_h)
+                    .or_else(|| variants.last())
+                    .map(|(gid, _)| *gid)
+                    .unwrap_or(base_gid);
+
+                let m = font.glyph_metrics(chosen, ctx.font_size);
+                let axis = font.constants().axis_height * ctx.font_size;
+                // Center glyph vertically on math axis.
+                let mid = (m.ascent - m.descent) * 0.5;
+                let shift_y = mid - axis;
+                let mut b = LayoutBox::empty();
+                b.width = m.advance;
+                b.ascent = (m.ascent - shift_y).max(0.0);
+                b.descent = (m.descent + shift_y).max(0.0);
+                b.italic_correction = m.italic_correction;
+                b.items.push(BoxItem::Glyph {
+                    glyph_id: chosen,
+                    font_size: ctx.font_size,
+                    x: 0.0,
+                    y: shift_y,
+                    color: ctx.color.clone(),
+                });
+                return b;
+            }
+        }
+    }
+
+    layout_text(&op.text, Some(MathVariant::Normal), font, ctx, diags)
+}
+
+fn layout_fraction(
+    num: &Node,
+    den: &Node,
+    line_thickness_em: Option<f32>,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let c = font.constants();
+    let num_ctx = ctx.for_fraction_part(font, false);
+    let den_ctx = ctx.for_fraction_part(font, true);
+    let num_box = layout_node(num, font, &num_ctx, diags);
+    let den_box = layout_node(den, font, &den_ctx, diags);
+
+    let size = ctx.font_size;
+    let axis = c.axis_height * size;
+    let is_display = ctx.display_style == DisplayStyle::Display && ctx.script_level == 0;
+    let thickness = line_thickness_em.unwrap_or(c.fraction_rule_thickness) * size;
+
+    let (num_shift_up, den_shift_down) = if thickness > 0.0 {
+        let mut u = if is_display {
+            c.fraction_numerator_display_style_shift_up
+        } else {
+            c.fraction_numerator_shift_up
+        } * size;
+        let mut v = if is_display {
+            c.fraction_denominator_display_style_shift_down
+        } else {
+            c.fraction_denominator_shift_down
+        } * size;
+        let num_gap = if is_display {
+            c.fraction_num_display_style_gap_min
+        } else {
+            c.fraction_numerator_gap_min
+        } * size;
+        let den_gap = if is_display {
+            c.fraction_denom_display_style_gap_min
+        } else {
+            c.fraction_denominator_gap_min
+        } * size;
+
+        let rule_top = axis + thickness * 0.5;
+        let rule_bot = axis - thickness * 0.5;
+        if (u - num_box.descent) - rule_top < num_gap {
+            u = rule_top + num_gap + num_box.descent;
+        }
+        if rule_bot - (den_box.ascent - v) < den_gap {
+            v = den_box.ascent + den_gap - rule_bot;
+        }
+        (u, v)
+    } else {
+        let mut u = if is_display {
+            c.stack_top_display_style_shift_up
+        } else {
+            c.stack_top_shift_up
+        } * size;
+        let mut v = if is_display {
+            c.stack_bottom_display_style_shift_down
+        } else {
+            c.stack_bottom_shift_down
+        } * size;
+        let gap = if is_display {
+            c.stack_display_style_gap_min
+        } else {
+            c.stack_gap_min
+        } * size;
+        let actual_gap = (u - num_box.descent) - (den_box.ascent - v);
+        if actual_gap < gap {
+            let extra = (gap - actual_gap) * 0.5;
+            u += extra;
+            v += extra;
+        }
+        (u, v)
+    };
+
+    let content_w = num_box.width.max(den_box.width);
+    let pad = 0.08 * size;
+    let total_w = content_w + pad * 2.0;
+
+    let mut out = LayoutBox::empty();
+    let num_x = pad + (content_w - num_box.width) * 0.5;
+    let den_x = pad + (content_w - den_box.width) * 0.5;
+    out.push_box(num_x, -num_shift_up, num_box);
+    out.push_box(den_x, den_shift_down, den_box);
+
+    if thickness > 0.0 {
+        let rule_y = -(axis + thickness * 0.5);
+        out.push_rect(pad, rule_y, content_w, thickness, ctx.color.clone());
+    }
+    out.width = total_w;
+    out
+}
+
+fn layout_radical(
+    radicand: &Node,
+    index: Option<&Node>,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let c = font.constants();
+    let size = ctx.font_size;
+    let rad_box = layout_node(radicand, font, &ctx.cramped(), diags);
+
+    let is_display = ctx.display_style == DisplayStyle::Display && ctx.script_level == 0;
+    let gap = if is_display {
+        c.radical_display_style_vertical_gap
+    } else {
+        c.radical_vertical_gap
+    } * size;
+    let rule_t = c.radical_rule_thickness * size;
+    let extra_asc = c.radical_extra_ascender * size;
+
+    let min_clear_h = rad_box.ascent + rad_box.descent + gap + rule_t;
+    let surd = layout_vertical_stretchy('\u{221A}', min_clear_h, font, ctx, diags);
+
+    // Place surd so its top aligns with the vinculum top.
+    let inner_h = rad_box.ascent + rad_box.descent;
+    let surd_h = surd.ascent + surd.descent;
+    let extra_gap = ((surd_h - rule_t - inner_h) * 0.5).max(gap);
+    let vinculum_top_y = -(rad_box.ascent + extra_gap + rule_t);
+    let surd_y = vinculum_top_y + surd.ascent;
+
+    let mut out = LayoutBox::empty();
+    let mut x_offset = 0.0_f32;
+
+    if let Some(idx_node) = index {
+        let idx_ctx = ctx.with_script_level(font, 2, false);
+        let idx_box = layout_node(idx_node, font, &idx_ctx, diags);
+        let kern_before = c.radical_kern_before_degree * size;
+        let kern_after = c.radical_kern_after_degree * size;
+        let total_rad_h = (rad_box.ascent + extra_gap + rule_t) + rad_box.descent;
+        let raise = total_rad_h * c.radical_degree_bottom_raise_percent;
+        let idx_y = rad_box.descent - raise - idx_box.descent;
+
+        let idx_x = kern_before.max(0.0);
+        let idx_w = idx_box.width;
+        out.push_box(idx_x, idx_y, idx_box);
+        x_offset = (idx_x + idx_w + kern_after).max(0.0);
+    }
+
+    let surd_w = surd.width;
+    out.push_box(x_offset, surd_y, surd);
+    let rad_x = x_offset + surd_w;
+    let rad_w = rad_box.width;
+    out.push_box(rad_x, 0.0, rad_box);
+    out.push_rect(rad_x, vinculum_top_y, rad_w, rule_t, ctx.color.clone());
+    out.ascent = out.ascent.max(-vinculum_top_y + extra_asc);
+    out.width = rad_x + rad_w;
+    out
+}
+
+fn layout_scripts(
+    base: &Node,
+    sub: Option<&Node>,
+    sup: Option<&Node>,
+    limits: LimitsMode,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let base_box = layout_node(base, font, ctx, diags);
+    let use_above_below = match limits {
+        LimitsMode::AboveBelow => true,
+        LimitsMode::Side => false,
+        LimitsMode::Movable => {
+            ctx.display_style == DisplayStyle::Display && ctx.script_level == 0
+        }
+    };
+
+    let c = font.constants();
+    let size = ctx.font_size;
+
+    if use_above_below {
+        let sup_box = sup.map(|n| layout_node(n, font, &ctx.for_script(font, false), diags));
+        let sub_box = sub.map(|n| layout_node(n, font, &ctx.for_script(font, true), diags));
+
+        let max_w = base_box
+            .width
+            .max(sup_box.as_ref().map_or(0.0, |b| b.width))
+            .max(sub_box.as_ref().map_or(0.0, |b| b.width));
+        let ic_half = base_box.italic_correction * 0.5;
+
+        let mut out = LayoutBox::empty();
+        let base_x = (max_w - base_box.width) * 0.5;
+        let base_asc = base_box.ascent;
+        let base_desc = base_box.descent;
+        out.push_box(base_x, 0.0, base_box);
+
+        if let Some(sb) = sup_box {
+            let rise = (c.upper_limit_gap_min * size + sb.descent)
+                .max(c.upper_limit_baseline_rise_min * size);
+            let y = -(base_asc + rise);
+            let x = (max_w - sb.width) * 0.5 + ic_half;
+            out.push_box(x, y, sb);
+        }
+        if let Some(sb) = sub_box {
+            let drop = (c.lower_limit_gap_min * size + sb.ascent)
+                .max(c.lower_limit_baseline_drop_min * size);
+            let y = base_desc + drop;
+            let x = ((max_w - sb.width) * 0.5 - ic_half).max(0.0);
+            out.push_box(x, y, sb);
+        }
+        out.width = out.width.max(max_w);
+        return out;
+    }
+
+    // Side scripts (OpenType MATH rules).
+    let sup_box = sup.map(|n| layout_node(n, font, &ctx.for_script(font, false), diags));
+    let sub_box = sub.map(|n| layout_node(n, font, &ctx.for_script(font, true), diags));
+
+    let base_w = base_box.width;
+    let base_asc = base_box.ascent;
+    let base_desc = base_box.descent;
+    let ic = base_box.italic_correction;
+
+    let mut sup_shift = if sup_box.is_some() {
+        let min_shift = if ctx.cramped {
+            c.superscript_shift_up_cramped
+        } else {
+            c.superscript_shift_up
+        } * size;
+        let from_base = base_asc - c.superscript_baseline_drop_max * size;
+        let sb_desc = sup_box.as_ref().map_or(0.0, |b| b.descent);
+        let from_min = c.superscript_bottom_min * size + sb_desc;
+        min_shift.max(from_base).max(from_min)
+    } else {
+        0.0
+    };
+
+    let mut sub_shift = if sub_box.is_some() {
+        let min_shift = c.subscript_shift_down * size;
+        let from_base = base_desc + c.subscript_baseline_drop_min * size;
+        let sb_asc = sub_box.as_ref().map_or(0.0, |b| b.ascent);
+        let from_max = sb_asc - c.subscript_top_max * size;
+        min_shift.max(from_base).max(from_max)
+    } else {
+        0.0
+    };
+
+    if let (Some(sup_b), Some(sub_b)) = (&sup_box, &sub_box) {
+        let gap = (sup_shift - sup_b.descent) - (sub_b.ascent - sub_shift);
+        let min_gap = c.sub_superscript_gap_min * size;
+        if gap < min_gap {
+            let needed = min_gap - gap;
+            let max_sup_bot = c.superscript_bottom_max_with_subscript * size;
+            let sup_bot = sup_shift - sup_b.descent;
+            let can_raise = (max_sup_bot - sup_bot).max(0.0);
+            let raise = needed.min(can_raise);
+            sup_shift += raise;
+            sub_shift += needed - raise;
+        }
+    }
+
+    let mut out = LayoutBox::empty();
+    out.push_box(0.0, 0.0, base_box);
+    let mut max_right = base_w;
+    if let Some(sb) = sup_box {
+        let x = base_w + ic;
+        max_right = max_right.max(x + sb.width);
+        out.push_box(x, -sup_shift, sb);
+    }
+    if let Some(sb) = sub_box {
+        let x = base_w;
+        max_right = max_right.max(x + sb.width);
+        out.push_box(x, sub_shift, sb);
+    }
+    out.width = max_right + c.space_after_script * size;
+    out
+}
+
+fn layout_fenced(
+    open: Option<&str>,
+    close: Option<&str>,
+    content: &Node,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let inner = layout_node(content, font, ctx, diags);
+    let axis = font.constants().axis_height * ctx.font_size;
+    let half_h = (inner.ascent - axis).max(inner.descent + axis).max(0.0);
+    let target_h = (half_h * 2.0).max(ctx.font_size * 0.9);
+
+    let mut out = LayoutBox::empty();
+    let mut cursor_x = 0.0_f32;
+
+    if let Some(open_s) = open.filter(|s| !s.is_empty()) {
+        if let Some(ch) = open_s.chars().next() {
+            let d = layout_vertical_stretchy(ch, target_h, font, ctx, diags);
+            let w = d.width;
+            out.push_box(cursor_x, 0.0, d);
+            cursor_x += w;
+        }
+    }
+
+    let inner_w = inner.width;
+    out.push_box(cursor_x, 0.0, inner);
+    cursor_x += inner_w;
+
+    if let Some(close_s) = close.filter(|s| !s.is_empty()) {
+        if let Some(ch) = close_s.chars().next() {
+            let d = layout_vertical_stretchy(ch, target_h, font, ctx, diags);
+            let w = d.width;
+            out.push_box(cursor_x, 0.0, d);
+            cursor_x += w;
+        }
+    }
+
+    out.width = cursor_x;
+    out
+}
+
+/// Lay out a vertically stretchy glyph using OpenType `MATH` precomposed variants or multi-part assembly.
+fn layout_vertical_stretchy(
+    ch: char,
+    target_height: f32,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let Some(base_gid) = font.glyph_index(ch) else {
+        diags.push(Diagnostic::unsupported(
+            format!("missing stretchy glyph for '{ch}'"),
+            None,
+        ));
+        return LayoutBox::empty();
+    };
+
+    let size = ctx.font_size;
+    let axis = font.constants().axis_height * size;
+    let target_em = target_height / size;
+
+    // 1. Try precomposed vertical variants.
+    let variants = font.vertical_variants(base_gid);
+    if let Some((gid, _)) = variants.iter().find(|(_, adv)| *adv >= target_em) {
+        return centered_single_glyph(*gid, axis, font, ctx);
+    }
+
+    // 2. Try vertical multi-part glyph assembly.
+    if let Some(asm) = font.vertical_assembly(base_gid) {
+        if !asm.parts.is_empty() {
+            return build_vertical_assembly(&asm, target_em, axis, font, ctx);
+        }
+    }
+
+    // 3. Fallback to largest available variant or base glyph.
+    let fallback_gid = variants.last().map(|(g, _)| *g).unwrap_or(base_gid);
+    centered_single_glyph(fallback_gid, axis, font, ctx)
+}
+
+fn centered_single_glyph(
+    gid: GlyphId,
+    axis: f32,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+) -> LayoutBox {
+    let m = font.glyph_metrics(gid, ctx.font_size);
+    let mid = (m.ascent - m.descent) * 0.5;
+    let shift_y = mid - axis;
+    let mut b = LayoutBox::empty();
+    b.width = m.advance;
+    b.ascent = (m.ascent - shift_y).max(0.0);
+    b.descent = (m.descent + shift_y).max(0.0);
+    b.italic_correction = m.italic_correction;
+    b.items.push(BoxItem::Glyph {
+        glyph_id: gid,
+        font_size: ctx.font_size,
+        x: 0.0,
+        y: shift_y,
+        color: ctx.color.clone(),
+    });
+    b
+}
+
+fn build_vertical_assembly(
+    asm: &crate::font::GlyphAssembly,
+    target_em: f32,
+    axis: f32,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+) -> LayoutBox {
+    let min_overlap = font.constants().min_connector_overlap;
+    let has_extender = asm.parts.iter().any(|p| p.is_extender);
+
+    let mut repeat_count: usize = 0;
+    let chosen_parts = loop {
+        let mut seq = Vec::new();
+        for p in &asm.parts {
+            if p.is_extender {
+                for _ in 0..repeat_count {
+                    seq.push(*p);
+                }
+            } else {
+                seq.push(*p);
+            }
+        }
+        if seq.is_empty() {
+            seq.push(asm.parts[0]);
+        }
+        let max_h = assembly_height(&seq, min_overlap);
+        if max_h >= target_em || !has_extender || repeat_count >= 32 {
+            break seq;
+        }
+        repeat_count += 1;
+    };
+
+    let size = ctx.font_size;
+    let total_h_em = assembly_height(&chosen_parts, min_overlap);
+    let total_h = total_h_em * size;
+
+    // Position parts from bottom to top, centered on math axis.
+    let bottom_y = total_h * 0.5 - axis;
+    let mut cur_y = bottom_y;
+    let mut out = LayoutBox::empty();
+    let mut max_w = 0.0_f32;
+
+    for (i, part) in chosen_parts.iter().enumerate() {
+        let m = font.glyph_metrics(part.glyph, size);
+        max_w = max_w.max(m.advance);
+        // Align part's bottom (descent) with cur_y.
+        let baseline_y = cur_y - m.descent;
+        out.ascent = out.ascent.max(m.ascent - baseline_y);
+        out.descent = out.descent.max(m.descent + baseline_y);
+        out.items.push(BoxItem::Glyph {
+            glyph_id: part.glyph,
+            font_size: size,
+            x: 0.0,
+            y: baseline_y,
+            color: ctx.color.clone(),
+        });
+        if i + 1 < chosen_parts.len() {
+            let next = &chosen_parts[i + 1];
+            let max_conn = part
+                .end_connector_length
+                .min(next.start_connector_length)
+                .max(min_overlap);
+            let overlap = min_overlap.min(max_conn);
+            cur_y -= (part.full_advance - overlap) * size;
+        }
+    }
+
+    out.width = max_w;
+    out.italic_correction = asm.italic_correction * size;
+    out
+}
+
+fn assembly_height(parts: &[crate::font::AssemblyPart], min_overlap: f32) -> f32 {
+    if parts.is_empty() {
+        return 0.0;
+    }
+    let mut h = parts[0].full_advance;
+    for i in 1..parts.len() {
+        let max_conn = parts[i - 1]
+            .end_connector_length
+            .min(parts[i].start_connector_length)
+            .max(min_overlap);
+        let overlap = min_overlap.min(max_conn);
+        h += parts[i].full_advance - overlap;
+    }
+    h
+}
+
+fn layout_table(
+    rows: &[Vec<Node>],
+    col_aligns: &[ColumnAlign],
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    if rows.is_empty() {
+        return LayoutBox::empty();
+    }
+    let cell_ctx = LayoutContext {
+        display_style: DisplayStyle::Inline,
+        ..ctx.clone()
+    };
+    let num_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let mut laid_rows: Vec<Vec<LayoutBox>> = Vec::with_capacity(rows.len());
+    let mut col_widths = vec![0.0_f32; num_cols];
+    let mut row_ascents = vec![0.0_f32; rows.len()];
+    let mut row_descents = vec![0.0_f32; rows.len()];
+
+    for (r_idx, row) in rows.iter().enumerate() {
+        let mut laid_cells = Vec::with_capacity(row.len());
+        for (c_idx, cell) in row.iter().enumerate() {
+            let cb = layout_node(cell, font, &cell_ctx, diags);
+            col_widths[c_idx] = col_widths[c_idx].max(cb.width);
+            row_ascents[r_idx] = row_ascents[r_idx].max(cb.ascent.max(ctx.font_size * 0.7));
+            row_descents[r_idx] = row_descents[r_idx].max(cb.descent.max(ctx.font_size * 0.25));
+            laid_cells.push(cb);
+        }
+        laid_rows.push(laid_cells);
+    }
+
+    let col_gap = 0.8 * ctx.font_size;
+    let row_gap = 0.35 * ctx.font_size;
+    let total_h: f32 = (0..rows.len())
+        .map(|i| row_ascents[i] + row_descents[i])
+        .sum::<f32>()
+        + row_gap * rows.len().saturating_sub(1) as f32;
+    let axis = font.constants().axis_height * ctx.font_size;
+
+    let mut out = LayoutBox::empty();
+    let mut cur_y = -(total_h * 0.5 + axis);
+
+    for (r_idx, cells) in laid_rows.into_iter().enumerate() {
+        let baseline_y = cur_y + row_ascents[r_idx];
+        let mut cur_x = 0.0_f32;
+        for (c_idx, cb) in cells.into_iter().enumerate() {
+            let align = col_aligns.get(c_idx).copied().unwrap_or(ColumnAlign::Center);
+            let cell_x = match align {
+                ColumnAlign::Left => cur_x,
+                ColumnAlign::Center => cur_x + (col_widths[c_idx] - cb.width) * 0.5,
+                ColumnAlign::Right => cur_x + (col_widths[c_idx] - cb.width),
+            };
+            out.push_box(cell_x, baseline_y, cb);
+            cur_x += col_widths[c_idx] + col_gap;
+        }
+        cur_y += row_ascents[r_idx] + row_descents[r_idx] + row_gap;
+    }
+
+    let total_w: f32 =
+        col_widths.iter().sum::<f32>() + col_gap * num_cols.saturating_sub(1) as f32;
+    out.width = total_w;
+    out
+}

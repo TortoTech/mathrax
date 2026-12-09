@@ -1,0 +1,17 @@
+[package]
+name = "mathrax"
+version = "0.1.0"
+edition = "2021"
+description = "A native Rust mathematical processing and OpenType MATH typesetting engine"
+license = "MIT"
+repository = "https://github.com/TortoTech/mathrax"
+
+[features]
+default = ["mathml", "latex", "svg"]
+mathml = ["dep:roxmltree"]
+latex = []
+svg = []
+
+[dependencies]
+ttf-parser = "0.25"
+roxmltree = { version = "0.21", optional = true }
