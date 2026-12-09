@@ -83,6 +83,22 @@ let svg = mathrax::to_svg(&display_list, &font);
 - Structural navigation and speech generation directly from the Presentation IR and preserved annotations.
 - MathML <-> LaTeX serialization with explicit lossy-mapping diagnostics.
 
+## Compatibility & Visual Comparison
+
+Mathrax maintains a single manifest ([tests/fixtures/compat.toml](tests/fixtures/compat.toml)) that drives automated regression tests, support matrices, and side-by-side visual comparisons against MathJax v4 and KaTeX:
+
+- **Interactive GitHub Pages Comparison & Support Site:** [docs/index.html](docs/index.html)
+- **MathML Support Matrix:** [docs/support-mathml.md](docs/support-mathml.md)
+- **LaTeX Support Matrix:** [docs/support-latex.md](docs/support-latex.md)
+- **Benchmark Summary:** [docs/comparison.md](docs/comparison.md)
+
+To regenerate the matrices and comparison site locally:
+
+```bash
+cargo run --example gen_compat
+cd tools/compare && npm install && npm run build
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

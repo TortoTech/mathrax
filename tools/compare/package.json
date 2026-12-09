@@ -1,0 +1,13 @@
+{
+  "name": "mathrax-compare",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node run.mjs"
+  },
+  "dependencies": {
+    "katex": "0.19.1",
+    "mathjax": "4.1.3"
+  }
+}

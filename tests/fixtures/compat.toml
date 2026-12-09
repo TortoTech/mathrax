@@ -1,0 +1,290 @@
+# Single source of truth for Mathrax compatibility claims, regression tests,
+# and visual comparison against third-party engines (MathJax v4, KaTeX).
+
+[[features]]
+id = "mml.tokens"
+format = "mathml"
+category = "Tokens & Rows"
+syntax = "<math>, <mrow>, <mi>, <mn>, <mo>, <mtext>"
+status = "supported"
+notes = "Single-char <mi> defaults to italic; multi-char <mi> defaults to normal; <math display=\"block|inline\"> and alttext preserved."
+
+[[features]]
+id = "mml.mfrac"
+format = "mathml"
+category = "Fractions & Radicals"
+syntax = "<mfrac>, linethickness"
+status = "supported"
+notes = "Uses OpenType MATH fraction/stack constants; linethickness=\"0\" renders a stack without a bar."
+
+[[features]]
+id = "mml.radicals"
+format = "mathml"
+category = "Fractions & Radicals"
+syntax = "<msqrt>, <mroot>"
+status = "supported"
+notes = "Stretches radical surd via OpenType MATH vertical variants/assembly with vinculum and optional degree."
+
+[[features]]
+id = "mml.scripts"
+format = "mathml"
+category = "Scripts & Limits"
+syntax = "<msub>, <msup>, <msubsup>"
+status = "supported"
+notes = "OpenType MATH script scaling, italic correction, and sub/sup gap enforcement."
+
+[[features]]
+id = "mml.underover"
+format = "mathml"
+category = "Scripts & Limits"
+syntax = "<munder>, <mover>, <munderover>, movablelimits"
+status = "supported"
+notes = "Distinguishes always-stacked limits from movablelimits (inline side vs display above/below)."
+
+[[features]]
+id = "mml.op_spacing"
+format = "mathml"
+category = "Operators & Delimiters"
+syntax = "<mo> form, lspace, rspace, largeop"
+status = "supported"
+notes = "Infers prefix/infix/postfix form in <mrow>; explicit lspace/rspace override built-in dictionary."
+
+[[features]]
+id = "mml.fences"
+format = "mathml"
+category = "Operators & Delimiters"
+syntax = "<mfenced>, fenced <mrow><mo>(</mo>...<mo>)</mo></mrow>"
+status = "supported"
+notes = "Supports vertical stretchy delimiters (precomposed variants + multi-part assembly) and custom open/close/separators."
+
+[[features]]
+id = "mml.mtable"
+format = "mathml"
+category = "Tables & Matrices"
+syntax = "<mtable columnalign>, <mtr>, <mtd>"
+status = "approximate"
+notes = "Column-level left/center/right alignment supported; per-cell columnalign, rowalign, and spanning cells are not yet implemented."
+
+[[features]]
+id = "mml.style_space"
+format = "mathml"
+category = "Style & Spacing"
+syntax = "<mstyle>, <mspace width>, <mphantom>, <semantics>"
+status = "approximate"
+notes = "Supports displaystyle, mathvariant, mathcolor, horizontal mspace, mphantom, and semantics first child; arbitrary fontsize/scriptlevel deltas pending."
+
+[[features]]
+id = "mml.mpadded"
+format = "mathml"
+category = "Style & Spacing"
+syntax = "<mpadded>, <menclose>, <mmultiscripts>"
+status = "unsupported"
+notes = "Emits an Unsupported diagnostic and falls back to laying out children."
+
+[[features]]
+id = "mml.content"
+format = "mathml"
+category = "Content MathML"
+syntax = "<apply>, <ci>, <cn>, <csymbol>"
+status = "out_of_scope"
+notes = "Core engine targets Presentation MathML; Content MathML requires a separate Content-to-Presentation converter."
+
+[[features]]
+id = "tex.basic"
+format = "latex"
+category = "Basic Math"
+syntax = "identifiers, numbers, +, -, =, <, >, Greek letters"
+status = "supported"
+notes = "TeX atom spacing table with Bin -> Ord conversion for unary/prefix operators."
+
+[[features]]
+id = "tex.frac_sqrt"
+format = "latex"
+category = "Fractions & Radicals"
+syntax = "\\frac{a}{b}, \\sqrt{x}, \\sqrt[n]{x}"
+status = "supported"
+notes = "Shares OpenType MATH fraction and radical layout with MathML."
+
+[[features]]
+id = "tex.scripts_limits"
+format = "latex"
+category = "Scripts & Limits"
+syntax = "_, ^, \\sum, \\prod, \\int, \\limits, \\nolimits"
+status = "supported"
+notes = "Display-style largeop variants and movable limits; \\limits/\\nolimits override placement."
+
+[[features]]
+id = "tex.delimiters"
+format = "latex"
+category = "Delimiters & Matrices"
+syntax = "\\left...\\right, pmatrix, bmatrix, matrix, array{lcr}"
+status = "supported"
+notes = "Vertical stretchy delimiters (variants + assembly) and column-aligned matrices."
+
+[[features]]
+id = "tex.styles_space"
+format = "latex"
+category = "Style & Spacing"
+syntax = "\\text, \\mathrm, \\mathbf, \\mathbb, \\displaystyle, \\,, \\:, \\;, \\quad"
+status = "supported"
+notes = "Maps \\mathbf/\\mathbb via Unicode Mathematical Alphanumeric Symbols."
+
+[[features]]
+id = "tex.macros"
+format = "latex"
+category = "Macros & Packages"
+syntax = "\\newcommand, \\def, TikZ, full TeX macro expansion"
+status = "out_of_scope"
+notes = "Mathrax targets a clean math-mode subset rather than a full TeX engine."
+
+# --- Representative Cases (drive both Rust tests and Visual Comparison) ---
+
+[[cases]]
+id = "quadratic_latex"
+title = "Quadratic Formula (LaTeX)"
+format = "latex"
+display = "display"
+input = "\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"
+features = ["tex.basic", "tex.frac_sqrt", "tex.scripts_limits"]
+visual = true
+expect_rects = 2
+
+[[cases]]
+id = "quadratic_mathml"
+title = "Quadratic Formula (MathML)"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mfrac><mrow><mo>&#x2212;</mo><mi>b</mi><mo>&#x00B1;</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>&#x2212;</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></math>"
+features = ["mml.tokens", "mml.mfrac", "mml.radicals", "mml.scripts", "mml.op_spacing"]
+visual = true
+expect_rects = 2
+
+[[cases]]
+id = "indexed_radical_latex"
+title = "Cube Root (LaTeX)"
+format = "latex"
+display = "display"
+input = "\\sqrt[3]{x^2 + y^2}"
+features = ["tex.frac_sqrt", "tex.scripts_limits"]
+visual = true
+expect_rects = 1
+
+[[cases]]
+id = "indexed_radical_mathml"
+title = "Cube Root (MathML)"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mroot><mrow><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><msup><mi>y</mi><mn>2</mn></msup></mrow><mn>3</mn></mroot></math>"
+features = ["mml.radicals", "mml.scripts"]
+visual = true
+expect_rects = 1
+
+[[cases]]
+id = "sum_display_latex"
+title = "Display Sum with Limits (LaTeX)"
+format = "latex"
+display = "display"
+input = "\\sum_{i=1}^{n} \\frac{1}{i^2} = \\frac{\\pi^2}{6}"
+features = ["tex.scripts_limits", "tex.frac_sqrt", "tex.basic"]
+visual = true
+expect_rects = 2
+
+[[cases]]
+id = "sum_inline_latex"
+title = "Inline Sum with Side Limits (LaTeX)"
+format = "latex"
+display = "inline"
+input = "\\sum_{i=1}^{n} x_i"
+features = ["tex.scripts_limits"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "sum_display_mathml"
+title = "Display Sum with Limits (MathML)"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><munderover><mo>&#x2211;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mfrac><mn>1</mn><msup><mi>i</mi><mn>2</mn></msup></mfrac></math>"
+features = ["mml.underover", "mml.mfrac", "mml.scripts"]
+visual = true
+expect_rects = 1
+
+[[cases]]
+id = "prefix_vs_infix_latex"
+title = "Prefix vs Infix Minus (LaTeX)"
+format = "latex"
+display = "inline"
+input = "-x + (a - b)"
+features = ["tex.basic"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "explicit_op_spacing_mathml"
+title = "Explicit Operator Spacing (MathML)"
+format = "mathml"
+display = "inline"
+input = "<math><mi>a</mi><mo lspace=\"0.6em\" rspace=\"0.6em\">+</mo><mi>b</mi></math>"
+features = ["mml.op_spacing"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "tall_pmatrix_latex"
+title = "Tall Matrix with Assembled Parens (LaTeX)"
+format = "latex"
+display = "display"
+input = "\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\\\ 5 & 6 \\\\ 7 & 8 \\end{pmatrix}"
+features = ["tex.delimiters"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "mtable_columnalign_mathml"
+title = "Column-Aligned Table (MathML)"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mtable columnalign=\"right left\"><mtr><mtd><mn>1</mn></mtd><mtd><mn>1000</mn></mtd></mtr><mtr><mtd><mn>1000</mn></mtd><mtd><mn>1</mn></mtd></mtr></mtable></math>"
+features = ["mml.mtable"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "mfenced_custom_mathml"
+title = "Custom Fenced Delimiters (MathML)"
+format = "mathml"
+display = "display"
+input = "<math display=\"block\"><mfenced open=\"[\" close=\"]\" separators=\";\"><mfrac><mi>a</mi><mi>b</mi></mfrac><mi>c</mi></mfenced></math>"
+features = ["mml.fences", "mml.mfrac"]
+visual = true
+expect_rects = 1
+
+[[cases]]
+id = "styles_and_variants_latex"
+title = "Font Variants & Text (LaTeX)"
+format = "latex"
+display = "inline"
+input = "\\mathbb{R}^n \\to \\mathbf{v} + \\text{const}"
+features = ["tex.styles_space", "tex.basic"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "styled_color_mathml"
+title = "Styled Color & Phantom (MathML)"
+format = "mathml"
+display = "inline"
+input = "<math><mstyle mathcolor=\"#0b6bcb\"><mi>x</mi></mstyle><mo>+</mo><mphantom><mi>y</mi></mphantom><mi>z</mi></math>"
+features = ["mml.style_space"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "unsupported_menclose_mathml"
+title = "Unsupported Element Diagnostic (MathML)"
+format = "mathml"
+display = "inline"
+input = "<math><menclose notation=\"box\"><mi>x</mi></menclose></math>"
+features = ["mml.mpadded"]
+visual = false
+expect_diagnostics = 1

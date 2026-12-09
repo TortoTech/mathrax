@@ -5,8 +5,9 @@ use mathrax::{
 };
 
 fn load_stix_font() -> Vec<u8> {
-    let path = Path::new("/System/Library/Fonts/Supplemental/STIXTwoMath.otf");
-    std::fs::read(path).expect("STIXTwoMath.otf should be available on macOS")
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fonts/STIXTwoMath.otf");
+    std::fs::read(path).expect("bundled STIXTwoMath.otf test font should exist")
 }
 
 #[test]
