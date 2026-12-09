@@ -97,6 +97,23 @@ pub struct FontFace<'a> {
     constants: MathConstants,
 }
 
+#[cfg(feature = "bundled-font")]
+const BUNDLED_NEWCM_MATH: &[u8] = include_bytes!("../assets/fonts/NewCMMath-Regular.otf");
+
+#[cfg(feature = "bundled-font")]
+impl FontFace<'static> {
+    /// Load the default bundled OpenType `MATH` font (`NewCMMath-Regular.otf`),
+    /// matching MathJax v4's default New Computer Modern math font family.
+    pub fn default_math() -> Result<Self, Error> {
+        Self::new_computer_modern()
+    }
+
+    /// Load the bundled New Computer Modern Math font (`NewCMMath-Regular.otf`).
+    pub fn new_computer_modern() -> Result<Self, Error> {
+        Self::from_slice(BUNDLED_NEWCM_MATH, 0)
+    }
+}
+
 impl<'a> FontFace<'a> {
     /// Parse an OpenType font from bytes and load its `MATH` table.
     pub fn from_slice(data: &'a [u8], face_index: u32) -> Result<Self, Error> {

@@ -121,11 +121,9 @@ fn main() {
         fs::read_to_string(root.join("tests/fixtures/compat.toml")).expect("read compat.toml");
     let manifest: Manifest = toml::from_str(&manifest_str).expect("parse compat.toml");
 
-    let newcm_bytes = fs::read(root.join("tests/fixtures/fonts/NewCMMath-Regular.otf"))
-        .expect("read NewCMMath-Regular.otf");
     let stix_bytes =
         fs::read(root.join("tests/fixtures/fonts/STIXTwoMath.otf")).expect("read STIXTwoMath.otf");
-    let newcm_font = FontFace::from_slice(&newcm_bytes, 0).expect("load NewCMMath-Regular.otf");
+    let newcm_font = FontFace::default_math().expect("load bundled default math font");
     let stix_font = FontFace::from_slice(&stix_bytes, 0).expect("load STIXTwoMath.otf");
 
     let loaded_fonts: [(&str, &FontFace<'_>); 2] = [("newcm", &newcm_font), ("stix2", &stix_font)];

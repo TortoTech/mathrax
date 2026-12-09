@@ -53,7 +53,11 @@ Mathrax supports both one-shot rendering and a two-stage `parse` -> `layout` pip
 ```rust
 use mathrax::{FontFace, MathInput, RenderOptions, DisplayStyle};
 
-let font = FontFace::from_slice(font_bytes, 0)?;
+// Out-of-the-box default font (New Computer Modern Math, matching MathJax v4):
+let font = FontFace::default_math()?;
+// Or switch to any custom OpenType MATH font (e.g. STIX Two Math, Latin Modern Math):
+// let font = FontFace::from_slice(custom_font_bytes, 0)?;
+
 let formula = mathrax::parse(MathInput::Latex(r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"))?;
 let options = RenderOptions {
     font_size: 20.0,

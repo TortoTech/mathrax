@@ -35,16 +35,15 @@ fn compat_manifest_cases_and_coverage() {
         fs::read_to_string(root.join("tests/fixtures/compat.toml")).expect("read compat.toml");
     let manifest: Manifest = toml::from_str(&manifest_str).expect("parse compat.toml");
 
-    let font_files = [
-        ("newcm", "tests/fixtures/fonts/NewCMMath-Regular.otf"),
-        ("stix2", "tests/fixtures/fonts/STIXTwoMath.otf"),
-    ];
+    let stix_bytes =
+        fs::read(root.join("tests/fixtures/fonts/STIXTwoMath.otf")).expect("read STIXTwoMath.otf");
+    let newcm_font = FontFace::default_math().expect("load bundled default math font");
+    let stix_font = FontFace::from_slice(&stix_bytes, 0).expect("load STIXTwoMath.otf");
+    let loaded_fonts: [(&str, &FontFace<'_>); 2] = [("newcm", &newcm_font), ("stix2", &stix_font)];
 
     let mut covered: HashSet<String> = HashSet::new();
 
-    for (font_name, rel_path) in font_files {
-        let font_bytes = fs::read(root.join(rel_path)).expect("read test font");
-        let font = FontFace::from_slice(&font_bytes, 0).expect("load font");
+    for (font_name, font) in loaded_fonts {
 
         for c in &manifest.cases {
             for fid in &c.features {
@@ -62,7 +61,7 @@ fn compat_manifest_cases_and_coverage() {
             };
             let dl = render(
                 input,
-                &font,
+                font,
                 &RenderOptions {
                     font_size: 20.0,
                     display_style,
@@ -108,7 +107,7 @@ fn compat_manifest_cases_and_coverage() {
                 );
             }
 
-            let svg = to_svg(&dl, &font);
+            let svg = to_svg(&dl, font);
             assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>\n"));
         }
     }
