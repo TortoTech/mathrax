@@ -39,11 +39,10 @@ async function renderMathJaxSvg(c) {
         ? await MathJax.mathml2svgPromise(c.input, opts)
         : await MathJax.tex2svgPromise(c.input, opts);
     const adaptor = MathJax.startup.adaptor;
-    const svgNode = adaptor.firstChild(node);
-    const svgHtml = svgNode ? adaptor.outerHTML(svgNode) : '';
+    const svgHtml = adaptor.innerHTML(node);
     const hasError = svgHtml.includes('data-mjx-error') || svgHtml.includes('<merror');
     return {
-      ok: svgHtml.startsWith('<svg') && !hasError,
+      ok: svgHtml.includes('<svg') && !hasError,
       svg: svgHtml,
       error: hasError ? 'MathJax emitted error node' : null,
     };
