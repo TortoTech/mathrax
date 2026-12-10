@@ -10,7 +10,7 @@ This page summarizes how MathRax compares against established third-party math r
 
 | Engine | Version | Role | Font / Output |
 |---|---|---|---|
-| **MathRax** | `v0.1.0` | Subject under test | Default: `NewCMMath-Book.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
+| **MathRax** | `v0.1.1` | Subject under test | Default: `NewCMMath-Book.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
 | **MathJax** | `v4.1.3` | Visual reference (MathML + LaTeX) | Default `mathjax-newcm` Node SVG (`fontCache: "none"`) |
 
 ## Summary (28 Visual Cases)

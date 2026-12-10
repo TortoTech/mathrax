@@ -1459,9 +1459,9 @@
 <tr>
         <td>Style &amp; Spacing</td>
         <td><code>mml.style_space</code></td>
-        <td><code>&lt;mstyle&gt;, &lt;mspace width height depth&gt;, &lt;mphantom&gt;, &lt;semantics&gt;</code></td>
+        <td><code>&lt;mstyle&gt;, &lt;mspace width height depth&gt;, &lt;mphantom&gt;, &lt;semantics&gt;, mathcolor, mathbackground</code></td>
         <td><span class="pill pill-ok">✅ Supported</span></td>
-        <td>Supports displaystyle, mathvariant, mathcolor, mathsize/fontsize (unparseable/non-positive values fall back to inherited size; layout overflows emit a diagnostic), absolute/relative scriptlevel (clamped to 0..=16), 3D mspace (width/height/depth), mphantom, and semantics first child.</td>
+        <td>Supports displaystyle, mathvariant, mathcolor/mathbackground (on root, tokens, mstyle, mtr, mtd without altering operator/fence/limit layout), mathsize/fontsize (unparseable/non-positive values fall back to inherited size; layout overflows emit a diagnostic), absolute/relative scriptlevel (clamped to 0..=16), 3D mspace (width/height/depth), mphantom, and semantics first child.</td>
       </tr>
 <tr>
         <td>Style &amp; Spacing</td>
@@ -1523,16 +1523,16 @@
 <tr>
         <td>Delimiters &amp; Matrices</td>
         <td><code>tex.delimiters</code></td>
-        <td><code>\left...\right, \big–\Bigg, pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix, smallmatrix, cases, aligned, split, gather, \binom, \substack, array{lcr}</code></td>
+        <td><code>\left...\right, \big–\Bigg, \vert/\Vert/\lvert/\rvert, pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix, smallmatrix, cases, aligned, split, gather, \binom, \substack, array{lcr} (\hline)</code></td>
         <td><span class="pill pill-ok">✅ Supported</span></td>
-        <td>Vertical stretchy delimiters (variants + assembly, including \left./\right. and \big–\Bigg l/r/m variants), piecewise cases, display-style aligned/split/gather equations, smallmatrix, binomials, substack, and column-aligned matrices.</td>
+        <td>Vertical stretchy delimiters (variants + assembly, including \left./\right., \big–\Bigg l/r/m variants, and \lvert/\rvert/\lVert/\rVert Open/Close classes), piecewise cases, display-style aligned/split/gather equations, smallmatrix, binomials, substack, and column-aligned matrices with \hline.</td>
       </tr>
 <tr>
         <td>Accents &amp; Stretchy Arrows</td>
         <td><code>tex.accents</code></td>
-        <td><code>\hat, \bar, \tilde, \vec, \dot, \overline, \underline, \widehat, \widetilde, \xrightarrow, \xleftarrow</code></td>
+        <td><code>\hat, \bar, \tilde, \vec, \dot, \mathring, \overline, \underline, \uwave, \overbrace, \underbrace, \widehat, \widetilde, \xrightarrow, \xleftarrow</code></td>
         <td><span class="pill pill-ok">✅ Supported</span></td>
-        <td>Fixed &amp; wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar rules, and horizontal stretchy labeled arrows.</td>
+        <td>Fixed &amp; wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar/wavy-underbar rules, horizontal stretchy overbrace/underbrace with limits, and horizontal stretchy labeled arrows.</td>
       </tr>
 <tr>
         <td>Style &amp; Spacing</td>
