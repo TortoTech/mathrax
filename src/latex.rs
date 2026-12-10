@@ -1,7 +1,7 @@
 use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
-    MathVariant, Node, OperatorNode, PaddedDim, ScriptLevelChange, TableCell, TexAtomClass,
+    MathVariant, Node, OperatorNode, PaddedDim, ScriptLevelChange, TableCell, VisualPaint, TexAtomClass,
 };
 
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -141,6 +141,13 @@ impl<'a> Parser<'a> {
                         return LimitsMode::Movable;
                     }
                 }
+                if let Node::Accent {
+                    kind: AccentKind::Glyph('\u{23DE}') | AccentKind::UnderGlyph('\u{23DF}'),
+                    ..
+                } = &base
+                {
+                    return LimitsMode::AboveBelow;
+                }
                 LimitsMode::Side
             });
             Ok(Node::Scripts {
@@ -159,16 +166,39 @@ impl<'a> Parser<'a> {
 
     fn parse_arg(&mut self, depth: usize) -> Result<Node, Error> {
         self.skip_ws();
+        let start = self.pos;
         if self.peek() == Some('{') {
             self.bump();
             let node = self.parse_sequence(depth + 1, Some("}"))?;
             self.skip_ws();
             if self.peek() == Some('}') {
                 self.bump();
+                Ok(node)
+            } else {
+                Err(Error::ParseError {
+                    message: "unclosed '{'".to_string(),
+                    span: Some(Span::new(start, self.pos)),
+                })
             }
-            Ok(node)
         } else {
-            self.parse_atom(depth + 1, None)
+            match self.peek() {
+                None => Err(Error::ParseError {
+                    message: "expected argument, found end of input".to_string(),
+                    span: Some(Span::new(start, self.pos)),
+                }),
+                Some(ch @ ('}' | '_' | '^' | '&')) => Err(Error::ParseError {
+                    message: format!("expected argument, found '{ch}'"),
+                    span: Some(Span::new(start, self.pos + ch.len_utf8())),
+                }),
+                Some(ch) if ch.is_ascii_digit() => {
+                    self.bump();
+                    Ok(Node::Number {
+                        text: ch.to_string(),
+                        span: Some(Span::new(start, self.pos)),
+                    })
+                }
+                Some(_) => self.parse_atom(depth + 1, None),
+            }
         }
     }
 
@@ -404,6 +434,8 @@ impl<'a> Parser<'a> {
                 Ok(Node::Fenced {
                     open: Some("(".to_string()),
                     close: Some(")".to_string()),
+                    open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
                     content: Box::new(frac),
                     span,
                 })
@@ -474,6 +506,8 @@ impl<'a> Parser<'a> {
                     col_aligns: vec![ColumnAlign::Center],
                     row_col_aligns: Vec::new(),
                     row_aligns: Vec::new(),
+                    row_backgrounds: Vec::new(),
+                    hlines: Vec::new(),
                     is_aligned: false,
                     display_cells: false,
                     span: Some(Span::new(start, self.pos)),
@@ -515,6 +549,7 @@ impl<'a> Parser<'a> {
             "hat" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{0302}'),
                     stretchy: false,
@@ -524,6 +559,7 @@ impl<'a> Parser<'a> {
             "widehat" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{0302}'),
                     stretchy: true,
@@ -533,6 +569,7 @@ impl<'a> Parser<'a> {
             "tilde" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{0303}'),
                     stretchy: false,
@@ -542,6 +579,7 @@ impl<'a> Parser<'a> {
             "widetilde" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{0303}'),
                     stretchy: true,
@@ -551,6 +589,7 @@ impl<'a> Parser<'a> {
             "bar" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{0304}'),
                     stretchy: false,
@@ -560,6 +599,7 @@ impl<'a> Parser<'a> {
             "dot" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{0307}'),
                     stretchy: false,
@@ -569,6 +609,7 @@ impl<'a> Parser<'a> {
             "vec" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Glyph('\u{20D7}'),
                     stretchy: false,
@@ -578,6 +619,7 @@ impl<'a> Parser<'a> {
             "overline" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Overbar,
                     stretchy: true,
@@ -587,12 +629,85 @@ impl<'a> Parser<'a> {
             "underline" => {
                 let base = self.parse_arg(depth + 1)?;
                 Ok(Node::Accent {
+                    paint: VisualPaint::default(),
                     base: Box::new(base),
                     kind: AccentKind::Underbar,
                     stretchy: true,
                     span,
                 })
             }
+            "uwave" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    paint: VisualPaint::default(),
+                    base: Box::new(base),
+                    kind: AccentKind::WavyUnderbar,
+                    stretchy: true,
+                    span,
+                })
+            }
+            "mathring" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    paint: VisualPaint::default(),
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{030A}'),
+                    stretchy: false,
+                    span,
+                })
+            }
+            "overbrace" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    paint: VisualPaint::default(),
+                    base: Box::new(base),
+                    kind: AccentKind::Glyph('\u{23DE}'),
+                    stretchy: true,
+                    span,
+                })
+            }
+            "underbrace" => {
+                let base = self.parse_arg(depth + 1)?;
+                Ok(Node::Accent {
+                    paint: VisualPaint::default(),
+                    base: Box::new(base),
+                    kind: AccentKind::UnderGlyph('\u{23DF}'),
+                    stretchy: true,
+                    span,
+                })
+            }
+            "AA" => Ok(Node::Text {
+                text: "\u{00C5}".to_string(),
+                span,
+            }),
+            "vert" => Ok(Node::Operator(OperatorNode {
+                stretchy: Some(true),
+                ..OperatorNode::simple("|", span)
+            })),
+            "lvert" => Ok(Node::Operator(OperatorNode {
+                tex_class: Some(TexAtomClass::Open),
+                stretchy: Some(true),
+                ..OperatorNode::simple("|", span)
+            })),
+            "rvert" => Ok(Node::Operator(OperatorNode {
+                tex_class: Some(TexAtomClass::Close),
+                stretchy: Some(true),
+                ..OperatorNode::simple("|", span)
+            })),
+            "Vert" => Ok(Node::Operator(OperatorNode {
+                stretchy: Some(true),
+                ..OperatorNode::simple("\u{2016}", span)
+            })),
+            "lVert" => Ok(Node::Operator(OperatorNode {
+                tex_class: Some(TexAtomClass::Open),
+                stretchy: Some(true),
+                ..OperatorNode::simple("\u{2016}", span)
+            })),
+            "rVert" => Ok(Node::Operator(OperatorNode {
+                tex_class: Some(TexAtomClass::Close),
+                stretchy: Some(true),
+                ..OperatorNode::simple("\u{2016}", span)
+            })),
             "xrightarrow" | "xleftarrow" => {
                 self.skip_ws();
                 let under = if self.peek() == Some('[') {
@@ -634,6 +749,7 @@ impl<'a> Parser<'a> {
                 let mut op = OperatorNode::simple(op_text, span);
                 op.tex_class = Some(TexAtomClass::Rel);
                 Ok(Node::StretchyOp {
+                    paint: VisualPaint::default(),
                     op,
                     over,
                     under,
@@ -654,6 +770,8 @@ impl<'a> Parser<'a> {
                 Ok(Node::Fenced {
                     open,
                     close,
+                    open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
                     content: Box::new(content),
                     span: Some(Span::new(start, self.pos)),
                 })
@@ -900,6 +1018,8 @@ impl<'a> Parser<'a> {
                 let fenced = Node::Fenced {
                     open: delim,
                     close: None,
+                    open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
                     content: Box::new(spacer),
                     span,
                 };
@@ -1120,8 +1240,39 @@ impl<'a> Parser<'a> {
         };
 
         let mut rows = Vec::new();
+        let mut hlines = Vec::new();
         let mut current_row = Vec::new();
         loop {
+            if current_row.is_empty() {
+                loop {
+                    self.skip_ws();
+                    if self.rest().starts_with("\\hline")
+                        && !self.rest()["\\hline".len()..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic())
+                    {
+                        self.pos += "\\hline".len();
+                        hlines.push(rows.len());
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.skip_ws();
+            if current_row.is_empty() && self.starts_with_end_cmd() {
+                self.pos += "\\end".len();
+                let end_env = self.parse_raw_braced()?;
+                if end_env != env {
+                    return Err(Error::ParseError {
+                        message: format!(
+                            "mismatched environment: \\begin{{{env}}} closed by \\end{{{end_env}}}"
+                        ),
+                        span: Some(Span::new(start, self.pos)),
+                    });
+                }
+                break;
+            }
             let cell = self.parse_sequence(depth + 1, Some("cell"))?;
             current_row.push(TableCell::simple(cell));
             self.skip_ws();
@@ -1168,10 +1319,12 @@ impl<'a> Parser<'a> {
         let span = Some(Span::new(start, self.pos));
         let display_cells = is_aligned || matches!(env.as_str(), "gather" | "gather*");
         let table = Node::Table {
+            row_backgrounds: Vec::new(),
             rows,
             col_aligns,
             row_col_aligns: Vec::new(),
             row_aligns: Vec::new(),
+            hlines,
             is_aligned,
             display_cells,
             span,
@@ -1180,16 +1333,22 @@ impl<'a> Parser<'a> {
             "pmatrix" => Ok(Node::Fenced {
                 open: Some("(".to_string()),
                 close: Some(")".to_string()),
-                content: Box::new(table),
+                open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
+                    content: Box::new(table),
                 span,
             }),
             "bmatrix" => Ok(Node::Fenced {
                 open: Some("[".to_string()),
                 close: Some("]".to_string()),
-                content: Box::new(table),
+                open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
+                    content: Box::new(table),
                 span,
             }),
             "Bmatrix" => Ok(Node::Fenced {
+                open_paint: VisualPaint::default(),
+                close_paint: VisualPaint::default(),
                 open: Some("{".to_string()),
                 close: Some("}".to_string()),
                 content: Box::new(table),
@@ -1198,10 +1357,14 @@ impl<'a> Parser<'a> {
             "vmatrix" => Ok(Node::Fenced {
                 open: Some("|".to_string()),
                 close: Some("|".to_string()),
-                content: Box::new(table),
+                open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
+                    content: Box::new(table),
                 span,
             }),
             "Vmatrix" => Ok(Node::Fenced {
+                open_paint: VisualPaint::default(),
+                close_paint: VisualPaint::default(),
                 open: Some("\u{2016}".to_string()),
                 close: Some("\u{2016}".to_string()),
                 content: Box::new(table),
@@ -1210,7 +1373,9 @@ impl<'a> Parser<'a> {
             "cases" => Ok(Node::Fenced {
                 open: Some("{".to_string()),
                 close: None,
-                content: Box::new(table),
+                open_paint: VisualPaint::default(),
+                    close_paint: VisualPaint::default(),
+                    content: Box::new(table),
                 span,
             }),
             "smallmatrix" => Ok(Node::Styled {
@@ -1296,7 +1461,8 @@ fn lookup_greek(name: &str) -> Option<&'static str> {
         "beta" => "\u{03B2}",
         "gamma" => "\u{03B3}",
         "delta" => "\u{03B4}",
-        "epsilon" => "\u{03B5}",
+        "epsilon" => "\u{03F5}",
+        "varepsilon" => "\u{03B5}",
         "theta" => "\u{03B8}",
         "lambda" => "\u{03BB}",
         "mu" => "\u{03BC}",

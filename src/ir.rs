@@ -83,6 +83,14 @@ pub(crate) enum RowAlign {
     Axis,
 }
 
+/// Visual foreground/background paint extracted from MathML `mathcolor`/`mathbackground`
+/// wrappers so stretched fences, arrows, and accents preserve their color without losing layout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct VisualPaint {
+    pub color: Option<String>,
+    pub background: Option<String>,
+}
+
 /// A single cell in a MathML `<mtable>` or LaTeX matrix/array.
 #[derive(Debug, Clone)]
 pub(crate) struct TableCell {
@@ -91,6 +99,7 @@ pub(crate) struct TableCell {
     pub row_align: Option<RowAlign>,
     pub colspan: usize,
     pub rowspan: usize,
+    pub background: Option<String>,
 }
 
 impl TableCell {
@@ -101,6 +110,7 @@ impl TableCell {
             row_align: None,
             colspan: 1,
             rowspan: 1,
+            background: None,
         }
     }
 }
@@ -162,6 +172,8 @@ pub(crate) enum AccentKind {
     Overbar,
     /// Solid horizontal bar below the base (`\underline`, MathML underbar).
     Underbar,
+    /// Wavy horizontal line below the base (`\uwave`).
+    WavyUnderbar,
 }
 
 /// Operator node preserving both MathML and TeX layout intent.
@@ -238,6 +250,8 @@ pub(crate) enum Node {
     Fenced {
         open: Option<String>,
         close: Option<String>,
+        open_paint: VisualPaint,
+        close_paint: VisualPaint,
         content: Box<Node>,
         span: Option<Span>,
     },
@@ -246,6 +260,8 @@ pub(crate) enum Node {
         col_aligns: Vec<ColumnAlign>,
         row_col_aligns: Vec<Vec<ColumnAlign>>,
         row_aligns: Vec<RowAlign>,
+        row_backgrounds: Vec<Option<String>>,
+        hlines: Vec<usize>,
         is_aligned: bool,
         display_cells: bool,
         span: Option<Span>,
@@ -270,10 +286,16 @@ pub(crate) enum Node {
         tex_class: Option<TexAtomClass>,
         span: Option<Span>,
     },
+    Background {
+        content: Box<Node>,
+        color: String,
+        span: Option<Span>,
+    },
     Accent {
         base: Box<Node>,
         kind: AccentKind,
         stretchy: bool,
+        paint: VisualPaint,
         span: Option<Span>,
     },
     StretchyOp {
@@ -282,6 +304,7 @@ pub(crate) enum Node {
         under: Option<Box<Node>>,
         accent: bool,
         accentunder: bool,
+        paint: VisualPaint,
         span: Option<Span>,
     },
     Enclose {

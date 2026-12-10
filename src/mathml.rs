@@ -4,7 +4,7 @@ use crate::error::{Diagnostic, Error, Span};
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
     MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, RowAlign, ScriptLevelChange,
-    TableCell,
+    TableCell, VisualPaint,
 };
 
 const MAX_INPUT_BYTES: usize = 256 * 1024;
@@ -263,6 +263,39 @@ fn lower_element(
     let span = Some(xml_span(el));
     let tag = el.tag_name().name();
 
+    let mut node = lower_element_inner(el, depth, diags)?;
+    if tag != "mstyle" {
+        if let Some(color) = el.attribute("mathcolor").map(str::to_string) {
+            node = Node::Styled {
+                content: Box::new(node),
+                display_style: None,
+                variant: None,
+                color: Some(color),
+                font_size: None,
+                script_level: None,
+                tex_class: None,
+                span,
+            };
+        }
+    }
+    if let Some(bg) = el.attribute("mathbackground").map(str::to_string) {
+        node = Node::Background {
+            content: Box::new(node),
+            color: bg,
+            span,
+        };
+    }
+    Ok(node)
+}
+
+fn lower_element_inner(
+    el: XmlNode<'_, '_>,
+    depth: usize,
+    diags: &mut Vec<Diagnostic>,
+) -> Result<Node, Error> {
+    let span = Some(xml_span(el));
+    let tag = el.tag_name().name();
+
     match tag {
         "math" | "mrow" => lower_row_elements(&child_elements(el), depth + 1, diags),
         "mi" => Ok(Node::Ident {
@@ -405,21 +438,23 @@ fn lower_element(
             let base = lower_element(children[0], depth + 1, diags)?;
             let under = lower_element(children[1], depth + 1, diags)?;
             let accentunder = el.attribute("accentunder").and_then(parse_bool);
-            if let Some(op_node) = stretchy_horizontal_base(&base) {
+            if let Some((op_node, paint)) = stretchy_horizontal_base(&base) {
                 return Ok(Node::StretchyOp {
                     op: op_node,
                     over: None,
                     under: Some(Box::new(under)),
                     accent: false,
                     accentunder: accentunder.unwrap_or(false),
+                    paint,
                     span,
                 });
             }
-            if let Some((kind, stretchy)) = extract_under_accent(&under, accentunder) {
+            if let Some((kind, stretchy, paint)) = extract_under_accent(&under, accentunder) {
                 return Ok(Node::Accent {
                     base: Box::new(base),
                     kind,
                     stretchy,
+                    paint,
                     span,
                 });
             }
@@ -445,21 +480,23 @@ fn lower_element(
             let base = lower_element(children[0], depth + 1, diags)?;
             let over = lower_element(children[1], depth + 1, diags)?;
             let accent_attr = el.attribute("accent").and_then(parse_bool);
-            if let Some(op_node) = stretchy_horizontal_base(&base) {
+            if let Some((op_node, paint)) = stretchy_horizontal_base(&base) {
                 return Ok(Node::StretchyOp {
                     op: op_node,
                     over: Some(Box::new(over)),
                     under: None,
                     accent: accent_attr.unwrap_or(false),
                     accentunder: false,
+                    paint,
                     span,
                 });
             }
-            if let Some((kind, stretchy)) = extract_over_accent(&over, accent_attr) {
+            if let Some((kind, stretchy, paint)) = extract_over_accent(&over, accent_attr) {
                 return Ok(Node::Accent {
                     base: Box::new(base),
                     kind,
                     stretchy,
+                    paint,
                     span,
                 });
             }
@@ -487,36 +524,39 @@ fn lower_element(
             let over = lower_element(children[2], depth + 1, diags)?;
             let accent_attr = el.attribute("accent").and_then(parse_bool);
             let accentunder_attr = el.attribute("accentunder").and_then(parse_bool);
-            if let Some(op_node) = stretchy_horizontal_base(&base) {
+            if let Some((op_node, paint)) = stretchy_horizontal_base(&base) {
                 return Ok(Node::StretchyOp {
                     op: op_node,
                     over: Some(Box::new(over)),
                     under: Some(Box::new(under)),
                     accent: accent_attr.unwrap_or(false),
                     accentunder: accentunder_attr.unwrap_or(false),
+                    paint,
                     span,
                 });
             }
             let over_acc = extract_over_accent(&over, accent_attr);
             let under_acc = extract_under_accent(&under, accentunder_attr);
             match (under_acc, over_acc) {
-                (Some((uk, us)), Some((ok, os))) => {
+                (Some((uk, us, upaint)), Some((ok, os, opaint))) => {
                     // Apply over-accent to the original base first so dtls & topAccentAttachment
                     // see the bare base glyph, then attach the under-accent.
                     let inner = Node::Accent {
                         base: Box::new(base),
                         kind: ok,
                         stretchy: os,
+                        paint: opaint,
                         span,
                     };
                     return Ok(Node::Accent {
                         base: Box::new(inner),
                         kind: uk,
                         stretchy: us,
+                        paint: upaint,
                         span,
                     });
                 }
-                (None, Some((ok, os))) => {
+                (None, Some((ok, os, opaint))) => {
                     // Apply over-accent directly to base so dtls & topAccentAttachment work,
                     // then attach the underscript below.
                     let limits = infer_underover_limits(&base);
@@ -524,6 +564,7 @@ fn lower_element(
                         base: Box::new(base),
                         kind: ok,
                         stretchy: os,
+                        paint: opaint,
                         span,
                     };
                     return Ok(Node::Scripts {
@@ -536,12 +577,13 @@ fn lower_element(
                         span,
                     });
                 }
-                (Some((uk, us)), None) => {
+                (Some((uk, us, upaint)), None) => {
                     let limits = infer_underover_limits(&base);
                     let accented = Node::Accent {
                         base: Box::new(base),
                         kind: uk,
                         stretchy: us,
+                        paint: upaint,
                         span,
                     };
                     return Ok(Node::Scripts {
@@ -591,6 +633,8 @@ fn lower_element(
             Ok(Node::Fenced {
                 open: Some(open),
                 close: Some(close),
+                open_paint: VisualPaint::default(),
+                close_paint: VisualPaint::default(),
                 content: Box::new(Node::Row(items)),
                 span,
             })
@@ -606,6 +650,7 @@ fn lower_element(
                 .unwrap_or_default();
             let mut rows = Vec::new();
             let mut row_col_aligns = Vec::new();
+            let mut row_backgrounds = Vec::new();
             for row_el in child_elements(el) {
                 if row_el.tag_name().name() == "mtr" {
                     let r_col_aligns: Vec<ColumnAlign> = row_el
@@ -613,12 +658,39 @@ fn lower_element(
                         .map(|s| s.split_whitespace().map(parse_col_align).collect())
                         .unwrap_or_default();
                     let row_align_override = row_el.attribute("rowalign").map(parse_row_align);
+                    let row_color = row_el.attribute("mathcolor").map(str::to_string);
+                    let row_bg = row_el
+                        .attribute("mathbackground")
+                        .filter(|s| !s.trim().eq_ignore_ascii_case("transparent"))
+                        .map(str::to_string);
                     let mut cells = Vec::new();
                     for cell_el in child_elements(row_el)
                         .into_iter()
                         .filter(|e| e.tag_name().name() == "mtd")
                     {
-                        let content = lower_row_elements(&child_elements(cell_el), depth + 2, diags)?;
+                        let cell_span = Some(xml_span(cell_el));
+                        let mut content =
+                            lower_row_elements(&child_elements(cell_el), depth + 2, diags)?;
+                        if let Some(color) = cell_el
+                            .attribute("mathcolor")
+                            .map(str::to_string)
+                            .or_else(|| row_color.clone())
+                        {
+                            content = Node::Styled {
+                                content: Box::new(content),
+                                display_style: None,
+                                variant: None,
+                                color: Some(color),
+                                font_size: None,
+                                script_level: None,
+                                tex_class: None,
+                                span: cell_span,
+                            };
+                        }
+                        let cell_bg = cell_el
+                            .attribute("mathbackground")
+                            .filter(|s| !s.trim().eq_ignore_ascii_case("transparent"))
+                            .map(str::to_string);
                         let col_align = cell_el.attribute("columnalign").map(parse_col_align);
                         let row_align = cell_el
                             .attribute("rowalign")
@@ -638,10 +710,12 @@ fn lower_element(
                             row_align,
                             colspan,
                             rowspan,
+                            background: cell_bg,
                         });
                     }
                     rows.push(cells);
                     row_col_aligns.push(r_col_aligns);
+                    row_backgrounds.push(row_bg);
                 }
             }
             Ok(Node::Table {
@@ -649,6 +723,8 @@ fn lower_element(
                 col_aligns,
                 row_col_aligns,
                 row_aligns,
+                row_backgrounds,
+                hlines: Vec::new(),
                 is_aligned: false,
                 display_cells: false,
                 span,
@@ -859,8 +935,52 @@ fn lower_element(
     }
 }
 
+fn unwrap_visual_wrappers(mut node: &Node) -> &Node {
+    loop {
+        match node {
+            Node::Styled {
+                content,
+                display_style: None,
+                variant: None,
+                font_size: None,
+                script_level: None,
+                ..
+            }
+            | Node::Background { content, .. } => node = content,
+            _ => return node,
+        }
+    }
+}
+
+fn unwrap_visual_paint(mut node: &Node) -> (&Node, VisualPaint) {
+    let mut paint = VisualPaint::default();
+    loop {
+        match node {
+            Node::Styled {
+                content,
+                display_style: None,
+                variant: None,
+                font_size: None,
+                script_level: None,
+                color,
+                ..
+            } => {
+                if let Some(c) = color {
+                    paint.color = Some(c.clone());
+                }
+                node = content;
+            }
+            Node::Background { content, color, .. } => {
+                paint.background = Some(color.clone());
+                node = content;
+            }
+            _ => return (node, paint),
+        }
+    }
+}
+
 fn infer_underover_limits(base: &Node) -> LimitsMode {
-    if let Node::Operator(op) = base {
+    if let Node::Operator(op) = unwrap_visual_wrappers(base) {
         if let Some(movable) = op.movablelimits {
             return if movable {
                 LimitsMode::Movable
@@ -875,23 +995,25 @@ fn infer_underover_limits(base: &Node) -> LimitsMode {
     LimitsMode::AboveBelow
 }
 
-fn is_stretchy_fence_open(node: &Node) -> Option<String> {
-    if let Node::Operator(op) = node {
+fn is_stretchy_fence_open(node: &Node) -> Option<(String, VisualPaint)> {
+    let (inner, paint) = unwrap_visual_paint(node);
+    if let Node::Operator(op) = inner {
         if op.stretchy != Some(false)
             && matches!(op.text.as_str(), "(" | "[" | "{" | "|" | "\u{27E8}")
         {
-            return Some(op.text.clone());
+            return Some((op.text.clone(), paint));
         }
     }
     None
 }
 
-fn is_stretchy_fence_close(node: &Node) -> Option<String> {
-    if let Node::Operator(op) = node {
+fn is_stretchy_fence_close(node: &Node) -> Option<(String, VisualPaint)> {
+    let (inner, paint) = unwrap_visual_paint(node);
+    if let Node::Operator(op) = inner {
         if op.stretchy != Some(false)
             && matches!(op.text.as_str(), ")" | "]" | "}" | "|" | "\u{27E9}")
         {
-            return Some(op.text.clone());
+            return Some((op.text.clone(), paint));
         }
     }
     None
@@ -908,7 +1030,7 @@ fn lower_row_elements(
     }
     // Recognize MathML Core fenced mrow: <mrow><mo>(</mo> ... <mo>)</mo></mrow>
     if nodes.len() >= 3 {
-        if let (Some(open), Some(close)) = (
+        if let (Some((open, open_paint)), Some((close, close_paint))) = (
             is_stretchy_fence_open(&nodes[0]),
             is_stretchy_fence_close(&nodes[nodes.len() - 1]),
         ) {
@@ -916,6 +1038,8 @@ fn lower_row_elements(
             return Ok(Node::Fenced {
                 open: Some(open),
                 close: Some(close),
+                open_paint,
+                close_paint,
                 content: Box::new(Node::Row(middle)),
                 span: None,
             });
@@ -928,8 +1052,9 @@ fn lower_row_elements(
     }
 }
 
-fn stretchy_horizontal_base(node: &Node) -> Option<OperatorNode> {
-    if let Node::Operator(op) = node {
+fn stretchy_horizontal_base(node: &Node) -> Option<(OperatorNode, VisualPaint)> {
+    let (inner, paint) = unwrap_visual_paint(node);
+    if let Node::Operator(op) = inner {
         if op.stretchy != Some(false) {
             let mut chars = op.text.trim().chars();
             if let (Some(ch), None) = (chars.next(), chars.next()) {
@@ -945,7 +1070,7 @@ fn stretchy_horizontal_base(node: &Node) -> Option<OperatorNode> {
                         | '\u{27F5}'
                         | '\u{27F7}'
                 ) {
-                    return Some(op.clone());
+                    return Some((op.clone(), paint));
                 }
             }
         }
@@ -953,26 +1078,34 @@ fn stretchy_horizontal_base(node: &Node) -> Option<OperatorNode> {
     None
 }
 
-fn extract_under_accent(node: &Node, accentunder_attr: Option<bool>) -> Option<(AccentKind, bool)> {
+fn extract_under_accent(
+    node: &Node,
+    accentunder_attr: Option<bool>,
+) -> Option<(AccentKind, bool, VisualPaint)> {
     if accentunder_attr == Some(false) {
         return None;
     }
-    let Node::Operator(op) = node else {
+    let (inner, paint) = unwrap_visual_paint(node);
+    let Node::Operator(op) = inner else {
         return None;
     };
     let text = op.text.trim();
     match text {
         "_" | "\u{0332}" | "\u{2017}" => {
             if op.stretchy == Some(false) {
-                Some((AccentKind::UnderGlyph('_'), false))
+                Some((AccentKind::UnderGlyph('_'), false, paint))
             } else {
-                Some((AccentKind::Underbar, true))
+                Some((AccentKind::Underbar, true, paint))
             }
         }
         _ if accentunder_attr == Some(true) => {
             let mut chars = text.chars();
             if let (Some(ch), None) = (chars.next(), chars.next()) {
-                Some((AccentKind::UnderGlyph(ch), op.stretchy.unwrap_or(false)))
+                Some((
+                    AccentKind::UnderGlyph(ch),
+                    op.stretchy.unwrap_or(false),
+                    paint,
+                ))
             } else {
                 None
             }
@@ -981,39 +1114,43 @@ fn extract_under_accent(node: &Node, accentunder_attr: Option<bool>) -> Option<(
     }
 }
 
-fn extract_over_accent(node: &Node, accent_attr: Option<bool>) -> Option<(AccentKind, bool)> {
+fn extract_over_accent(
+    node: &Node,
+    accent_attr: Option<bool>,
+) -> Option<(AccentKind, bool, VisualPaint)> {
     if accent_attr == Some(false) {
         return None;
     }
-    let Node::Operator(op) = node else {
+    let (inner, paint) = unwrap_visual_paint(node);
+    let Node::Operator(op) = inner else {
         return None;
     };
     let text = op.text.trim();
     match text {
         "\u{00AF}" | "\u{203E}" | "\u{0305}" => {
             if op.stretchy == Some(false) {
-                Some((AccentKind::Glyph('\u{0304}'), false))
+                Some((AccentKind::Glyph('\u{0304}'), false, paint))
             } else {
-                Some((AccentKind::Overbar, true))
+                Some((AccentKind::Overbar, true, paint))
             }
         }
         "^" | "\u{02C6}" | "\u{0302}" => {
             let stretchy = op.stretchy.unwrap_or(false);
-            Some((AccentKind::Glyph('\u{0302}'), stretchy))
+            Some((AccentKind::Glyph('\u{0302}'), stretchy, paint))
         }
         "~" | "\u{02DC}" | "\u{0303}" => {
             let stretchy = op.stretchy.unwrap_or(false);
-            Some((AccentKind::Glyph('\u{0303}'), stretchy))
+            Some((AccentKind::Glyph('\u{0303}'), stretchy, paint))
         }
-        "\u{0304}" => Some((AccentKind::Glyph('\u{0304}'), op.stretchy.unwrap_or(false))),
-        "\u{02D9}" | "\u{0307}" => Some((AccentKind::Glyph('\u{0307}'), false)),
+        "\u{0304}" => Some((AccentKind::Glyph('\u{0304}'), op.stretchy.unwrap_or(false), paint)),
+        "\u{02D9}" | "\u{0307}" => Some((AccentKind::Glyph('\u{0307}'), false, paint)),
         "\u{2192}" | "\u{20D7}" if accent_attr == Some(true) => {
-            Some((AccentKind::Glyph('\u{20D7}'), op.stretchy.unwrap_or(false)))
+            Some((AccentKind::Glyph('\u{20D7}'), op.stretchy.unwrap_or(false), paint))
         }
         _ if accent_attr == Some(true) => {
             let mut chars = text.chars();
             if let (Some(ch), None) = (chars.next(), chars.next()) {
-                Some((AccentKind::Glyph(ch), op.stretchy.unwrap_or(false)))
+                Some((AccentKind::Glyph(ch), op.stretchy.unwrap_or(false), paint))
             } else {
                 None
             }

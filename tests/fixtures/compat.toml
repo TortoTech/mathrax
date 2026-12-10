@@ -77,9 +77,9 @@ notes = "Supports table/row/cell columnalign and rowalign (top, bottom, center, 
 id = "mml.style_space"
 format = "mathml"
 category = "Style & Spacing"
-syntax = "<mstyle>, <mspace width height depth>, <mphantom>, <semantics>"
+syntax = "<mstyle>, <mspace width height depth>, <mphantom>, <semantics>, mathcolor, mathbackground"
 status = "supported"
-notes = "Supports displaystyle, mathvariant, mathcolor, mathsize/fontsize (unparseable/non-positive values fall back to inherited size; layout overflows emit a diagnostic), absolute/relative scriptlevel (clamped to 0..=16), 3D mspace (width/height/depth), mphantom, and semantics first child."
+notes = "Supports displaystyle, mathvariant, mathcolor/mathbackground (on root, tokens, mstyle, mtr, mtd without altering operator/fence/limit layout), mathsize/fontsize (unparseable/non-positive values fall back to inherited size; layout overflows emit a diagnostic), absolute/relative scriptlevel (clamped to 0..=16), 3D mspace (width/height/depth), mphantom, and semantics first child."
 
 [[features]]
 id = "mml.mpadded"
@@ -141,17 +141,17 @@ notes = "Display-style largeop variants, movable limits, named operators (\\sin,
 id = "tex.delimiters"
 format = "latex"
 category = "Delimiters & Matrices"
-syntax = "\\left...\\right, \\big–\\Bigg, pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix, smallmatrix, cases, aligned, split, gather, \\binom, \\substack, array{lcr}"
+syntax = "\\left...\\right, \\big–\\Bigg, \\vert/\\Vert/\\lvert/\\rvert, pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix, smallmatrix, cases, aligned, split, gather, \\binom, \\substack, array{lcr} (\\hline)"
 status = "supported"
-notes = "Vertical stretchy delimiters (variants + assembly, including \\left./\\right. and \\big–\\Bigg l/r/m variants), piecewise cases, display-style aligned/split/gather equations, smallmatrix, binomials, substack, and column-aligned matrices."
+notes = "Vertical stretchy delimiters (variants + assembly, including \\left./\\right., \\big–\\Bigg l/r/m variants, and \\lvert/\\rvert/\\lVert/\\rVert Open/Close classes), piecewise cases, display-style aligned/split/gather equations, smallmatrix, binomials, substack, and column-aligned matrices with \\hline."
 
 [[features]]
 id = "tex.accents"
 format = "latex"
 category = "Accents & Stretchy Arrows"
-syntax = "\\hat, \\bar, \\tilde, \\vec, \\dot, \\overline, \\underline, \\widehat, \\widetilde, \\xrightarrow, \\xleftarrow"
+syntax = "\\hat, \\bar, \\tilde, \\vec, \\dot, \\mathring, \\overline, \\underline, \\uwave, \\overbrace, \\underbrace, \\widehat, \\widetilde, \\xrightarrow, \\xleftarrow"
 status = "supported"
-notes = "Fixed & wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar rules, and horizontal stretchy labeled arrows."
+notes = "Fixed & wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar/wavy-underbar rules, horizontal stretchy overbrace/underbrace with limits, and horizontal stretchy labeled arrows."
 
 [[features]]
 id = "tex.styles_space"

@@ -177,11 +177,28 @@ enum BoxItem {
         height: f32,
         color: Option<String>,
     },
+    /// Pure background rectangle (does not represent structural rules like overline/fraction bar).
+    BgRect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: Option<String>,
+    },
     DiagonalLine {
         x1: f32,
         y1: f32,
         x2: f32,
         y2: f32,
+        thickness: f32,
+        color: Option<String>,
+    },
+    WavyLine {
+        x: f32,
+        y: f32,
+        width: f32,
+        amp: f32,
+        half_period: f32,
         thickness: f32,
         color: Option<String>,
     },
@@ -391,6 +408,13 @@ fn flatten_box(
                 width,
                 height,
                 color,
+            }
+            | BoxItem::BgRect {
+                x,
+                y,
+                width,
+                height,
+                color,
             } => {
                 let rx = ox + x;
                 let ry = oy + y;
@@ -444,6 +468,77 @@ fn flatten_box(
                     ay.min(by) - thickness * 0.5,
                     ax.max(bx) + thickness * 0.5,
                     ay.max(by) + thickness * 0.5,
+                );
+                out.push(DisplayItem::Path {
+                    d,
+                    color: color.clone(),
+                });
+            }
+            BoxItem::WavyLine {
+                x,
+                y,
+                width,
+                amp,
+                half_period,
+                thickness,
+                color,
+            } => {
+                const MAX_WAVY_SEGMENTS: usize = 512;
+                if !width.is_finite()
+                    || !half_period.is_finite()
+                    || !amp.is_finite()
+                    || !thickness.is_finite()
+                    || *width <= 0.0
+                    || *half_period <= 0.0
+                {
+                    return Err(Error::ResourceLimitExceeded(
+                        "invalid wavy line geometry".into(),
+                    ));
+                }
+                let raw_segments = (width / half_period).round().max(2.0);
+                if !raw_segments.is_finite() || raw_segments > MAX_WAVY_SEGMENTS as f32 {
+                    return Err(Error::ResourceLimitExceeded(format!(
+                        "wavy line requires {} segments (limit {})",
+                        raw_segments, MAX_WAVY_SEGMENTS
+                    )));
+                }
+                let segments = raw_segments as usize;
+                let start_x = ox + x;
+                let center_y = oy + y;
+                let half_t = thickness * 0.5;
+                let step = width / segments as f32;
+                let mut d = String::new();
+                use std::fmt::Write;
+                let _ = write!(d, "M{:.3} {:.3}", start_x, center_y - half_t);
+                for i in 0..segments {
+                    let x0 = start_x + i as f32 * step;
+                    let x1 = start_x + (i + 1) as f32 * step;
+                    let xm = (x0 + x1) * 0.5;
+                    let cy = if i % 2 == 0 {
+                        center_y - amp - half_t
+                    } else {
+                        center_y + amp - half_t
+                    };
+                    let _ = write!(d, "Q{:.3} {:.3} {:.3} {:.3}", xm, cy, x1, center_y - half_t);
+                }
+                let _ = write!(d, "L{:.3} {:.3}", start_x + width, center_y + half_t);
+                for i in (0..segments).rev() {
+                    let x0 = start_x + i as f32 * step;
+                    let x1 = start_x + (i + 1) as f32 * step;
+                    let xm = (x0 + x1) * 0.5;
+                    let cy = if i % 2 == 0 {
+                        center_y - amp + half_t
+                    } else {
+                        center_y + amp + half_t
+                    };
+                    let _ = write!(d, "Q{:.3} {:.3} {:.3} {:.3}", xm, cy, x0, center_y + half_t);
+                }
+                d.push('Z');
+                ink.include_rect(
+                    start_x,
+                    center_y - amp - half_t,
+                    start_x + width,
+                    center_y + amp + half_t,
                 );
                 out.push(DisplayItem::Path {
                     d,
@@ -510,14 +605,27 @@ fn layout_node(
         Node::Fenced {
             open,
             close,
+            open_paint,
+            close_paint,
             content,
             ..
-        } => layout_fenced(open.as_deref(), close.as_deref(), content, font, ctx, diags),
+        } => layout_fenced(
+            open.as_deref(),
+            close.as_deref(),
+            open_paint,
+            close_paint,
+            content,
+            font,
+            ctx,
+            diags,
+        ),
         Node::Table {
             rows,
             col_aligns,
             row_col_aligns,
             row_aligns,
+            row_backgrounds,
+            hlines,
             is_aligned,
             display_cells,
             ..
@@ -526,6 +634,8 @@ fn layout_node(
             col_aligns,
             row_col_aligns,
             row_aligns,
+            row_backgrounds,
+            hlines,
             *is_aligned,
             *display_cells,
             font,
@@ -575,18 +685,38 @@ fn layout_node(
             );
             layout_node(content, font, &next, diags)
         }
+        Node::Background { content, color, .. } => {
+            let inner = layout_node(content, font, ctx, diags);
+            let ic = inner.italic_correction;
+            let h = inner.ascent + inner.descent;
+            let mut out = LayoutBox::empty();
+            if inner.width > 0.0 && h > 0.0 {
+                out.items.push(BoxItem::BgRect {
+                    x: 0.0,
+                    y: -inner.ascent,
+                    width: inner.width,
+                    height: h,
+                    color: Some(color.clone()),
+                });
+            }
+            out.push_box(0.0, 0.0, inner);
+            out.italic_correction = ic;
+            out
+        }
         Node::Accent {
             base,
             kind,
             stretchy,
+            paint,
             ..
-        } => layout_accent(base, kind, *stretchy, font, ctx, diags),
+        } => layout_accent(base, kind, *stretchy, paint, font, ctx, diags),
         Node::StretchyOp {
             op,
             over,
             under,
             accent,
             accentunder,
+            paint,
             ..
         } => layout_stretchy_op(
             op,
@@ -594,6 +724,7 @@ fn layout_node(
             under.as_deref(),
             *accent,
             *accentunder,
+            paint,
             font,
             ctx,
             diags,
@@ -788,6 +919,7 @@ fn node_tex_class(node: &Node) -> TexAtomClass {
             ..
         } => *tc,
         Node::Styled { content, .. } => node_tex_class(content),
+        Node::Background { content, .. } => node_tex_class(content),
         Node::Fenced { .. } => TexAtomClass::Inner,
         Node::StretchyOp { .. } => TexAtomClass::Rel,
         _ => TexAtomClass::Ord,
@@ -842,6 +974,7 @@ fn is_space_like(node: &Node) -> bool {
         Node::Phantom { content, .. } => is_space_like(content),
         Node::Padded { content, .. } => is_space_like(content),
         Node::Styled { content, .. } => is_space_like(content),
+        Node::Background { content, .. } => is_space_like(content),
         Node::Row(children) => children.iter().all(is_space_like),
         _ => false,
     }
@@ -863,6 +996,7 @@ fn embellished_operator_with_ctx<'a, 'f>(
         }
         Node::Phantom { content, .. } => embellished_operator_with_ctx(content, font, ctx),
         Node::Padded { content, .. } => embellished_operator_with_ctx(content, font, ctx),
+        Node::Background { content, .. } => embellished_operator_with_ctx(content, font, ctx),
         Node::Multiscripts { base, .. } => embellished_operator_with_ctx(base, font, ctx),
         Node::Styled {
             content,
@@ -1407,9 +1541,47 @@ fn layout_scripts(
     out
 }
 
+fn ctx_with_paint<'f>(
+    ctx: &LayoutContext<'f>,
+    paint: &crate::ir::VisualPaint,
+) -> LayoutContext<'f> {
+    if let Some(color) = &paint.color {
+        LayoutContext {
+            color: Some(color.clone()),
+            ..ctx.clone()
+        }
+    } else {
+        ctx.clone()
+    }
+}
+
+fn wrap_box_with_bg(inner: LayoutBox, paint: &crate::ir::VisualPaint) -> LayoutBox {
+    let Some(bg) = &paint.background else {
+        return inner;
+    };
+    let h = inner.ascent + inner.descent;
+    if inner.width <= 0.0 || h <= 0.0 {
+        return inner;
+    }
+    let ic = inner.italic_correction;
+    let mut out = LayoutBox::empty();
+    out.items.push(BoxItem::BgRect {
+        x: 0.0,
+        y: -inner.ascent,
+        width: inner.width,
+        height: h,
+        color: Some(bg.clone()),
+    });
+    out.push_box(0.0, 0.0, inner);
+    out.italic_correction = ic;
+    out
+}
+
 fn layout_fenced(
     open: Option<&str>,
     close: Option<&str>,
+    open_paint: &crate::ir::VisualPaint,
+    close_paint: &crate::ir::VisualPaint,
     content: &Node,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
@@ -1425,7 +1597,11 @@ fn layout_fenced(
 
     if let Some(open_s) = open.filter(|s| !s.is_empty()) {
         if let Some(ch) = open_s.chars().next() {
-            let d = layout_vertical_stretchy(ch, target_h, font, ctx, diags);
+            let open_ctx = ctx_with_paint(ctx, open_paint);
+            let d = wrap_box_with_bg(
+                layout_vertical_stretchy(ch, target_h, font, &open_ctx, diags),
+                open_paint,
+            );
             let w = d.width;
             out.push_box(cursor_x, 0.0, d);
             cursor_x += w;
@@ -1438,7 +1614,11 @@ fn layout_fenced(
 
     if let Some(close_s) = close.filter(|s| !s.is_empty()) {
         if let Some(ch) = close_s.chars().next() {
-            let d = layout_vertical_stretchy(ch, target_h, font, ctx, diags);
+            let close_ctx = ctx_with_paint(ctx, close_paint);
+            let d = wrap_box_with_bg(
+                layout_vertical_stretchy(ch, target_h, font, &close_ctx, diags),
+                close_paint,
+            );
             let w = d.width;
             out.push_box(cursor_x, 0.0, d);
             cursor_x += w;
@@ -1740,31 +1920,59 @@ fn build_horizontal_assembly(
 }
 
 fn single_glyph_in_box(b: &LayoutBox) -> Option<GlyphId> {
-    if b.items.len() == 1 {
-        match &b.items[0] {
+    let mut non_bg = b
+        .items
+        .iter()
+        .filter(|item| !matches!(item, BoxItem::BgRect { .. }));
+    let first = non_bg.next()?;
+    if non_bg.next().is_some() {
+        return None;
+    }
+    match first {
+        BoxItem::Glyph {
+            font_id: None,
+            glyph_id,
+            ..
+        } => Some(*glyph_id),
+        BoxItem::SubBox { inner, .. } => single_glyph_in_box(inner),
+        _ => None,
+    }
+}
+
+fn replace_single_glyph_in_box(b: &mut LayoutBox, new_gid: GlyphId) -> bool {
+    for item in &mut b.items {
+        match item {
             BoxItem::Glyph {
                 font_id: None,
                 glyph_id,
                 ..
-            } => Some(*glyph_id),
-            BoxItem::SubBox { inner, .. } => single_glyph_in_box(inner),
-            _ => None,
+            } => {
+                *glyph_id = new_gid;
+                return true;
+            }
+            BoxItem::SubBox { inner, .. } => {
+                if replace_single_glyph_in_box(inner, new_gid) {
+                    return true;
+                }
+            }
+            _ => {}
         }
-    } else {
-        None
     }
+    false
 }
 
 fn layout_accent(
     base: &Node,
     kind: &AccentKind,
     stretchy: bool,
+    paint: &crate::ir::VisualPaint,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
     let c = font.constants();
     let size = ctx.font_size;
+    let accent_ctx = ctx_with_paint(ctx, paint);
 
     match kind {
         AccentKind::Overbar => {
@@ -1776,7 +1984,19 @@ fn layout_accent(
             let w = base_box.width;
             let mut out = LayoutBox::empty();
             out.push_box(0.0, 0.0, base_box);
-            out.push_rect(0.0, bar_y, w, thick, ctx.color.clone());
+            if let Some(bg) = &paint.background {
+                let bg_h = thick + extra + gap * 0.5;
+                if w > 0.0 && bg_h > 0.0 {
+                    out.items.push(BoxItem::Rect {
+                        x: 0.0,
+                        y: bar_y - extra,
+                        width: w,
+                        height: bg_h,
+                        color: Some(bg.clone()),
+                    });
+                }
+            }
+            out.push_rect(0.0, bar_y, w, thick, accent_ctx.color.clone());
             out.ascent = out.ascent.max(-bar_y + extra);
             out.width = w;
             out
@@ -1790,8 +2010,46 @@ fn layout_accent(
             let w = base_box.width;
             let mut out = LayoutBox::empty();
             out.push_box(0.0, 0.0, base_box);
-            out.push_rect(0.0, bar_y, w, thick, ctx.color.clone());
+            if let Some(bg) = &paint.background {
+                let bg_h = thick + extra + gap * 0.5;
+                if w > 0.0 && bg_h > 0.0 {
+                    out.items.push(BoxItem::Rect {
+                        x: 0.0,
+                        y: bar_y - extra,
+                        width: w,
+                        height: bg_h,
+                        color: Some(bg.clone()),
+                    });
+                }
+            }
+            out.push_rect(0.0, bar_y, w, thick, accent_ctx.color.clone());
             out.descent = out.descent.max(bar_y + thick + extra);
+            out.width = w;
+            out
+        }
+        AccentKind::WavyUnderbar => {
+            let base_box = layout_node(base, font, ctx, diags);
+            let gap = c.underbar_vertical_gap * size;
+            let thick = (c.underbar_rule_thickness * size).max(0.6);
+            let amp = (size * 0.055).max(0.9);
+            let half_period = (size * 0.16).max(2.4);
+            let extra = c.underbar_extra_descender * size;
+            let center_y = base_box.descent + gap + amp + thick * 0.5;
+            let w = base_box.width;
+            let mut out = LayoutBox::empty();
+            out.push_box(0.0, 0.0, base_box);
+            if w > 0.0 {
+                out.items.push(BoxItem::WavyLine {
+                    x: 0.0,
+                    y: center_y,
+                    width: w,
+                    amp,
+                    half_period,
+                    thickness: thick,
+                    color: accent_ctx.color.clone(),
+                });
+            }
+            out.descent = out.descent.max(center_y + amp + thick * 0.5 + extra);
             out.width = w;
             out
         }
@@ -1802,9 +2060,9 @@ fn layout_accent(
             let base_ic = base_box.italic_correction;
 
             let accent_box = if stretchy {
-                layout_horizontal_stretchy(*ch, base_w, font, ctx, diags)
+                layout_horizontal_stretchy(*ch, base_w, font, &accent_ctx, diags)
             } else if let Some(gid) = font.glyph_index(*ch) {
-                single_glyph_box(gid, font, ctx)
+                single_glyph_box(gid, font, &accent_ctx)
             } else {
                 diags.push(Diagnostic::unsupported(
                     format!("missing under-accent glyph U+{:04X}", *ch as u32),
@@ -1812,6 +2070,7 @@ fn layout_accent(
                 ));
                 return base_box;
             };
+            let accent_box = wrap_box_with_bg(accent_box, paint);
 
             let accent_x = (base_w - accent_box.width) * 0.5;
             let gap = c.underbar_vertical_gap * size;
@@ -1829,9 +2088,7 @@ fn layout_accent(
             // Apply OpenType `dtls` (dotless) substitution when base is a single glyph (e.g. i, j).
             if let Some(gid) = single_glyph_in_box(&base_box) {
                 if let Some(dotless_gid) = font.substitute_single_feature(gid, *b"dtls") {
-                    if let Some(BoxItem::Glyph { glyph_id, .. }) = base_box.items.first_mut() {
-                        *glyph_id = dotless_gid;
-                    }
+                    replace_single_glyph_in_box(&mut base_box, dotless_gid);
                     let dm = font.glyph_metrics(dotless_gid, size);
                     base_box.ascent = dm.ascent;
                     base_box.descent = dm.descent;
@@ -1846,14 +2103,14 @@ fn layout_accent(
             let use_flattened = base_asc >= c.flattened_accent_base_height * size - 1e-3;
 
             let accent_box = if stretchy {
-                layout_horizontal_stretchy(*ch, base_w, font, ctx, diags)
+                layout_horizontal_stretchy(*ch, base_w, font, &accent_ctx, diags)
             } else if let Some(mut gid) = font.glyph_index(*ch) {
                 if use_flattened {
                     if let Some(flat_gid) = font.substitute_single_feature(gid, *b"flac") {
                         gid = flat_gid;
                     }
                 }
-                single_glyph_box(gid, font, ctx)
+                single_glyph_box(gid, font, &accent_ctx)
             } else {
                 diags.push(Diagnostic::unsupported(
                     format!("missing accent glyph U+{:04X}", *ch as u32),
@@ -1890,6 +2147,8 @@ fn layout_accent(
                 (accent_x, accent_x + accent_box.width)
             };
 
+            let accent_box = wrap_box_with_bg(accent_box, paint);
+
             let left_pad = (-ink_left).max(0.0);
             let mut out = LayoutBox::empty();
             out.push_box(left_pad, 0.0, base_box);
@@ -1907,6 +2166,7 @@ fn layout_stretchy_op(
     under: Option<&Node>,
     accent: bool,
     accentunder: bool,
+    paint: &crate::ir::VisualPaint,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
@@ -1933,7 +2193,11 @@ fn layout_stretchy_op(
     let target_w = (label_w + 0.6 * size).max(1.2 * size);
 
     let op_ch = op.text.trim().chars().next().unwrap_or('\u{2192}');
-    let arrow = layout_horizontal_stretchy(op_ch, target_w, font, ctx, diags);
+    let arrow_ctx = ctx_with_paint(ctx, paint);
+    let arrow = wrap_box_with_bg(
+        layout_horizontal_stretchy(op_ch, target_w, font, &arrow_ctx, diags),
+        paint,
+    );
     let max_w = arrow.width.max(label_w);
     let arrow_asc = arrow.ascent;
     let arrow_desc = arrow.descent;
@@ -1980,7 +2244,9 @@ fn effective_font_size(node: &Node, font: &FontFace<'_>, ctx: &LayoutContext) ->
             );
             effective_font_size(content, font, &next)
         }
-        Node::Padded { content, .. } | Node::Phantom { content, .. } => {
+        Node::Padded { content, .. }
+        | Node::Phantom { content, .. }
+        | Node::Background { content, .. } => {
             effective_font_size(content, font, ctx)
         }
         Node::Row(children) => {
@@ -2001,6 +2267,8 @@ fn layout_table(
     col_aligns: &[ColumnAlign],
     row_col_aligns: &[Vec<ColumnAlign>],
     row_aligns: &[RowAlign],
+    row_backgrounds: &[Option<String>],
+    hlines: &[usize],
     is_aligned: bool,
     display_cells: bool,
     font: &FontFace<'_>,
@@ -2027,6 +2295,7 @@ fn layout_table(
         col_align: Option<ColumnAlign>,
         row_align: RowAlign,
         cell_axis: f32,
+        background: Option<String>,
         box_: LayoutBox,
     }
 
@@ -2105,6 +2374,7 @@ fn layout_table(
                 col_align: cell.col_align,
                 row_align: r_align,
                 cell_axis,
+                background: cell.background.clone(),
                 box_: cb,
             });
             c_idx = end_col;
@@ -2222,19 +2492,104 @@ fn layout_table(
     }
     let total_w = cur_x;
 
-    let total_h: f32 = (0..num_rows)
-        .map(|i| row_ascents[i] + row_descents[i])
-        .sum::<f32>()
-        + row_gap * num_rows.saturating_sub(1) as f32;
+    let rule_t = (font.constants().fraction_rule_thickness * ctx.font_size).max(0.5);
+    let dup_gap = 2.0 * rule_t;
+    let mut hline_counts = vec![0_usize; num_rows + 1];
+    for &row_boundary in hlines {
+        hline_counts[row_boundary.min(num_rows)] += 1;
+    }
+    let hline_stack_h = |count: usize| -> f32 {
+        if count == 0 {
+            0.0
+        } else {
+            rule_t + (count - 1) as f32 * dup_gap
+        }
+    };
+    let row_gap_after = |r: usize| -> f32 {
+        if r + 1 >= num_rows {
+            0.0
+        } else {
+            let count = hline_counts[r + 1];
+            if count == 0 {
+                row_gap
+            } else {
+                row_gap.max(hline_stack_h(count) + 2.0 * rule_t)
+            }
+        }
+    };
+    let top_hline_pad = if hline_counts[0] > 0 {
+        hline_stack_h(hline_counts[0]) + row_gap * 0.35
+    } else {
+        0.0
+    };
+    let bottom_hline_pad = if hline_counts[num_rows] > 0 {
+        hline_stack_h(hline_counts[num_rows]) + row_gap * 0.35
+    } else {
+        0.0
+    };
+
+    let total_h: f32 = top_hline_pad
+        + (0..num_rows)
+            .map(|i| row_ascents[i] + row_descents[i] + row_gap_after(i))
+            .sum::<f32>()
+        + bottom_hline_pad;
 
     let mut row_y = vec![0.0_f32; num_rows];
-    let mut cur_y = -(total_h * 0.5 + row_axis);
+    let mut cur_y = -(total_h * 0.5 + row_axis) + top_hline_pad;
     for r in 0..num_rows {
         row_y[r] = cur_y;
-        cur_y += row_ascents[r] + row_descents[r] + row_gap;
+        cur_y += row_ascents[r] + row_descents[r] + row_gap_after(r);
     }
 
     let mut out = LayoutBox::empty();
+
+    // Paint row backgrounds first (full row width x row height, ink-only without inflating logical bounds).
+    if total_w > 0.0 {
+        for r in 0..num_rows {
+            if let Some(bg) = row_backgrounds.get(r).and_then(|b| b.as_deref()) {
+                let rh = row_ascents[r] + row_descents[r];
+                if rh > 0.0 {
+                    out.items.push(BoxItem::Rect {
+                        x: 0.0,
+                        y: row_y[r],
+                        width: total_w,
+                        height: rh,
+                        color: Some(bg.to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    // Paint cell backgrounds second (full cell box, including empty cells, ink-only).
+    for pc in &placed {
+        if let Some(bg) = &pc.background {
+            let mut span_w = 0.0_f32;
+            for c in pc.col..(pc.col + pc.colspan) {
+                span_w += col_widths[c];
+                if c + 1 < pc.col + pc.colspan {
+                    span_w += col_gap_after(c);
+                }
+            }
+            let mut span_h = 0.0_f32;
+            for r in pc.row..(pc.row + pc.rowspan) {
+                span_h += row_ascents[r] + row_descents[r];
+                if r + 1 < pc.row + pc.rowspan {
+                    span_h += row_gap_after(r);
+                }
+            }
+            if span_w > 0.0 && span_h > 0.0 {
+                out.items.push(BoxItem::Rect {
+                    x: col_x[pc.col],
+                    y: row_y[pc.row],
+                    width: span_w,
+                    height: span_h,
+                    color: Some(bg.clone()),
+                });
+            }
+        }
+    }
+
     for pc in placed {
         let mut span_w = 0.0_f32;
         for c in pc.col..(pc.col + pc.colspan) {
@@ -2247,7 +2602,7 @@ fn layout_table(
         for r in pc.row..(pc.row + pc.rowspan) {
             span_h += row_ascents[r] + row_descents[r];
             if r + 1 < pc.row + pc.rowspan {
-                span_h += row_gap;
+                span_h += row_gap_after(r);
             }
         }
 
@@ -2289,6 +2644,32 @@ fn layout_table(
         };
 
         out.push_box(cell_x, cell_y, pc.box_);
+    }
+
+    if !hlines.is_empty() && total_w > 0.0 {
+        for (boundary, &count) in hline_counts.iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let stack_h = hline_stack_h(count);
+            let start_y = if boundary == 0 {
+                row_y[0] - row_gap * 0.35 - stack_h
+            } else if boundary >= num_rows {
+                row_y[num_rows - 1]
+                    + row_ascents[num_rows - 1]
+                    + row_descents[num_rows - 1]
+                    + row_gap * 0.35
+            } else {
+                let gap = row_gap_after(boundary - 1);
+                let prev_bottom =
+                    row_y[boundary - 1] + row_ascents[boundary - 1] + row_descents[boundary - 1];
+                prev_bottom + (gap - stack_h) * 0.5
+            };
+            for idx in 0..count {
+                let y = start_y + idx as f32 * dup_gap;
+                out.push_rect(0.0, y, total_w, rule_t, ctx.color.clone());
+            }
+        }
     }
 
     out.width = total_w;
