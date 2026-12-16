@@ -149,7 +149,7 @@ notes = "Vertical stretchy delimiters (variants + assembly, including \\left./\\
 id = "tex.accents"
 format = "latex"
 category = "Accents & Stretchy Arrows"
-syntax = "\\hat, \\bar, \\tilde, \\vec, \\dot, \\mathring, \\overline, \\underline, \\uwave, \\overbrace, \\underbrace, \\widehat, \\widetilde, \\xrightarrow, \\xleftarrow"
+syntax = "\\hat, \\bar, \\tilde, \\vec, \\dot, \\mathring, \\overline, \\underline, \\uwave, \\overbrace, \\underbrace, \\overleftarrow, \\overrightarrow, \\overleftrightarrow, \\underleftarrow, \\underrightarrow, \\underleftrightarrow, \\widehat, \\widetilde, \\xrightarrow, \\xleftarrow"
 status = "supported"
 notes = "Fixed & wide stretchy accents (flac/dtls, up to font's widest variant), overbar/underbar/wavy-underbar rules, horizontal stretchy overbrace/underbrace with limits, and horizontal stretchy labeled arrows."
 
@@ -390,6 +390,16 @@ input = "<math display=\"block\"><mover accent=\"true\"><mi>x</mi><mo>^</mo></mo
 features = ["mml.accents", "mml.op_spacing"]
 visual = true
 expect_rects = 2
+
+[[cases]]
+id = "arrow_accents_latex"
+title = "Stretchy Arrow Accents"
+format = "latex"
+display = "display"
+input = "\\overleftarrow{AB} + \\overrightarrow{CD} + \\overleftrightarrow{ABCD} + \\underleftarrow{AB} + \\underrightarrow{CD} + \\underleftrightarrow{ABCD}"
+features = ["tex.accents", "tex.basic"]
+visual = true
+expect_rects = 0
 
 [[cases]]
 id = "wide_accents_arrows_latex"
