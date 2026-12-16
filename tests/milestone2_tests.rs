@@ -4,10 +4,7 @@ const STIX_FONT: &[u8] = include_bytes!("fixtures/fonts/STIXTwoMath.otf");
 
 fn both_fonts() -> [(&'static str, FontFace<'static>); 2] {
     [
-        (
-            "NewCMMath",
-            FontFace::default_math().expect("bundled NewCMMath"),
-        ),
+        ("NewCMMath", FontFace::default_math().expect("bundled NewCMMath")),
         (
             "STIXTwoMath",
             FontFace::from_slice(STIX_FONT, 0).expect("STIXTwoMath"),
@@ -64,33 +61,19 @@ fn overline_and_underline_emit_rules_and_expand_bounds_both_fonts() {
         let under =
             render(MathInput::Latex(r"\underline{a+b}"), &font, &opts()).expect("underline");
 
+        assert!(over.metrics.ascent > plain.metrics.ascent, "{name}: overline ascent");
+        assert!(under.metrics.descent > plain.metrics.descent, "{name}: underline descent");
         assert!(
-            over.metrics.ascent > plain.metrics.ascent,
-            "{name}: overline ascent"
-        );
-        assert!(
-            under.metrics.descent > plain.metrics.descent,
-            "{name}: underline descent"
-        );
-        assert!(
-            over.items
-                .iter()
-                .any(|it| matches!(it, DisplayItem::Rect { .. })),
+            over.items.iter().any(|it| matches!(it, DisplayItem::Rect { .. })),
             "{name}: overline should emit a rect"
         );
         assert!(
-            under
-                .items
-                .iter()
-                .any(|it| matches!(it, DisplayItem::Rect { .. })),
+            under.items.iter().any(|it| matches!(it, DisplayItem::Rect { .. })),
             "{name}: underline should emit a rect"
         );
 
         let svg = to_svg(&over, &font);
-        assert!(
-            svg.contains("<rect "),
-            "{name}: overline SVG should contain <rect>"
-        );
+        assert!(svg.contains("<rect "), "{name}: overline SVG should contain <rect>");
     }
 }
 
@@ -100,8 +83,12 @@ fn wide_accents_stretch_for_wider_bases_both_fonts() {
         for cmd in [r"\widehat", r"\widetilde"] {
             let narrow =
                 render(MathInput::Latex(&format!("{cmd}{{x}}")), &font, &opts()).expect("narrow");
-            let wide =
-                render(MathInput::Latex(&format!("{cmd}{{x+y+z}}")), &font, &opts()).expect("wide");
+            let wide = render(
+                MathInput::Latex(&format!("{cmd}{{x+y+z}}")),
+                &font,
+                &opts(),
+            )
+            .expect("wide");
             assert!(narrow.diagnostics.is_empty(), "{name} {cmd} narrow diags");
             assert!(wide.diagnostics.is_empty(), "{name} {cmd} wide diags");
             assert!(
@@ -456,9 +443,9 @@ fn wide_accent_ink_width_and_arrow_assembly_joints_both_fonts() {
                 .iter()
                 .rev()
                 .find_map(|it| match it {
-                    DisplayItem::GlyphRun {
-                        glyphs, font_size, ..
-                    } => glyphs.last().map(|g| (g.glyph_id, *font_size)),
+                    DisplayItem::GlyphRun { glyphs, font_size, .. } => {
+                        glyphs.last().map(|g| (g.glyph_id, *font_size))
+                    }
                     _ => None,
                 })
                 .expect("accent glyph");
@@ -472,15 +459,15 @@ fn wide_accent_ink_width_and_arrow_assembly_joints_both_fonts() {
             last_glyph_ink_w(&narrow)
         );
 
-        for tex in [r"\xrightarrow{f+g+h+k}", r"\xleftarrow{f+g+h+k}"] {
+        for tex in [
+            r"\xrightarrow{f+g+h+k}",
+            r"\xleftarrow{f+g+h+k}",
+        ] {
             let dl = render(MathInput::Latex(tex), &font, &opts()).unwrap();
             // Collect glyphs at baseline y == 0 (the assembled arrow parts).
             let mut arrow_parts: Vec<(f32, f32)> = Vec::new();
             for it in &dl.items {
-                if let DisplayItem::GlyphRun {
-                    glyphs, font_size, ..
-                } = it
-                {
+                if let DisplayItem::GlyphRun { glyphs, font_size, .. } = it {
                     for g in glyphs {
                         if g.y.abs() < 0.01 {
                             let m = font.glyph_metrics(ttf_parser::GlyphId(g.glyph_id), *font_size);
@@ -564,12 +551,7 @@ fn latex_optional_bracket_arg_handles_braces_and_spans() {
         "explicit empty overscript arg should succeed"
     );
 
-    let bad = render(
-        MathInput::Latex(r"\xrightarrow[\unknown]{f}"),
-        &font,
-        &opts(),
-    )
-    .unwrap();
+    let bad = render(MathInput::Latex(r"\xrightarrow[\unknown]{f}"), &font, &opts()).unwrap();
     assert_eq!(bad.diagnostics.len(), 1);
     let span = bad.diagnostics[0].span.expect("diagnostic span");
     assert!(
