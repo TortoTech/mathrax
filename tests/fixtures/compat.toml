@@ -392,11 +392,21 @@ visual = true
 expect_rects = 2
 
 [[cases]]
-id = "arrow_accents_latex"
-title = "Stretchy Arrow Accents"
+id = "overarrow_accents_latex"
+title = "Arrow Accents Over a Base"
 format = "latex"
 display = "display"
-input = "\\overleftarrow{AB} + \\overrightarrow{CD} + \\overleftrightarrow{ABCD} + \\underleftarrow{AB} + \\underrightarrow{CD} + \\underleftrightarrow{ABCD}"
+input = "\\overleftarrow{AB} + \\overrightarrow{CD} + \\overleftrightarrow{ABCD}"
+features = ["tex.accents", "tex.basic"]
+visual = true
+expect_rects = 0
+
+[[cases]]
+id = "underarrow_accents_latex"
+title = "Arrow Accents Under a Base"
+format = "latex"
+display = "display"
+input = "\\underleftarrow{AB} + \\underrightarrow{CD} + \\underleftrightarrow{ABCD}"
 features = ["tex.accents", "tex.basic"]
 visual = true
 expect_rects = 0
