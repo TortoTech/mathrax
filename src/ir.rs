@@ -329,6 +329,23 @@ pub(crate) enum Node {
     },
 }
 
+/// Horizontal arrows supported by the MathML operator dictionary.
+pub(crate) fn is_horizontal_arrow(text: &str) -> bool {
+    matches!(text, "←" | "→" | "↔" | "⇐" | "⇒" | "⇔" | "⟵" | "⟶" | "⟷")
+}
+
+impl Node {
+    pub(crate) fn horizontal_arrow(&self) -> Option<&OperatorNode> {
+        match self {
+            Self::Operator(op) if is_horizontal_arrow(&op.text) => Some(op),
+            Self::Styled { content, .. } | Self::Background { content, .. } => {
+                content.horizontal_arrow()
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Opaque parsed mathematical formula that can be cached and re-laid out with different fonts or sizes.
 #[derive(Debug, Clone)]
 pub struct Formula {

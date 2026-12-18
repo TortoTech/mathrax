@@ -61,9 +61,9 @@ notes = "Supports vertical stretchy delimiters (precomposed variants + multi-par
 id = "mml.accents"
 format = "mathml"
 category = "Accents & Stretchy Arrows"
-syntax = "<mover accent>, <munder accentunder>, overbar/underbar, horizontal stretchy <mo>"
+syntax = "<mover accent>, <munder accentunder>, overbar/underbar, horizontal stretchy <mo> (←, →, ↔)"
 status = "supported"
-notes = "Uses OpenType MATH topAccentAttachment, flac/dtls substitutions, overbar/underbar constants, and horizontal variants/assembly (wide accents limited to font-provided variants)."
+notes = "Uses OpenType MATH topAccentAttachment, flac/dtls substitutions, overbar/underbar constants, and horizontal variants/assembly. Arrow operators stretch by default in mover, munder and munderover. Set stretchy=false on mo to disable stretching. The accent and accentunder attributes control script sizing and placement."
 
 [[features]]
 id = "mml.mtable"
@@ -390,6 +390,16 @@ input = "<math display=\"block\"><mover accent=\"true\"><mi>x</mi><mo>^</mo></mo
 features = ["mml.accents", "mml.op_spacing"]
 visual = true
 expect_rects = 2
+
+[[cases]]
+id = "arrow_scripts_mathml"
+title = "Default and Full-Size Arrow Scripts"
+format = "mathml"
+display = "display"
+input = "<math display='block'><mover><mrow><mi>A</mi><mi>B</mi></mrow><mo>→</mo></mover><mo>+</mo><munder accentunder='true'><mrow><mi>C</mi><mi>D</mi></mrow><mo>←</mo></munder><mo>+</mo><munderover accent='true'><mrow><mi>A</mi><mi>B</mi><mi>C</mi><mi>D</mi></mrow><mo>→</mo><mo>↔</mo></munderover></math>"
+features = ["mml.accents", "mml.underover"]
+visual = true
+expect_rects = 0
 
 [[cases]]
 id = "overarrow_accents_latex"

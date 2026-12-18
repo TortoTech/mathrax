@@ -559,6 +559,16 @@ fn layout_node(
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
+    layout_node_with_target(node, font, ctx, diags, None)
+}
+
+fn layout_node_with_target(
+    node: &Node,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+    inline_target: Option<f32>,
+) -> LayoutBox {
     match node {
         Node::Row(children) => layout_row(children, font, ctx, diags),
         Node::Ident { text, variant, .. } => {
@@ -573,7 +583,14 @@ fn layout_node(
         }
         Node::Number { text, .. } => layout_text(text, ctx.variant, font, ctx, diags),
         Node::Text { text, .. } => layout_text(text, Some(MathVariant::Normal), font, ctx, diags),
-        Node::Operator(op) => layout_operator(op, None, font, ctx, diags),
+        Node::Operator(op) => {
+            if let Some(width) = inline_target {
+                if let Some(ch) = op.text.chars().next() {
+                    return layout_horizontal_stretchy(ch, width, font, ctx, diags);
+                }
+            }
+            layout_operator(op, None, font, ctx, diags)
+        }
         Node::Fraction {
             num,
             den,
@@ -683,10 +700,10 @@ fn layout_node(
                 Some(diags),
                 *span,
             );
-            layout_node(content, font, &next, diags)
+            layout_node_with_target(content, font, &next, diags, inline_target)
         }
         Node::Background { content, color, .. } => {
-            let inner = layout_node(content, font, ctx, diags);
+            let inner = layout_node_with_target(content, font, ctx, diags, inline_target);
             let ic = inner.italic_correction;
             let h = inner.ascent + inner.descent;
             let mut out = LayoutBox::empty();
@@ -832,6 +849,13 @@ fn mathml_op_dict(text: &str, form: OperatorForm) -> OpDictEntry {
     let med = 4.0 / 18.0;
     let thick = 5.0 / 18.0;
     match (text, form) {
+        (text, _) if crate::ir::is_horizontal_arrow(text) => OpDictEntry {
+            lspace: thick,
+            rspace: thick,
+            stretchy: true,
+            largeop: false,
+            movablelimits: false,
+        },
         ("+" | "-" | "\u{2212}" | "\u{00B1}", OperatorForm::Prefix) => OpDictEntry {
             lspace: 0.0,
             rspace: 0.0,
@@ -846,7 +870,7 @@ fn mathml_op_dict(text: &str, form: OperatorForm) -> OpDictEntry {
             largeop: false,
             movablelimits: false,
         },
-        ("=" | "<" | ">" | "\u{2264}" | "\u{2265}" | "\u{2260}" | "\u{2248}" | "\u{2192}", _) => {
+        ("=" | "<" | ">" | "\u{2264}" | "\u{2265}" | "\u{2260}" | "\u{2248}", _) => {
             OpDictEntry {
                 lspace: thick,
                 rspace: thick,
@@ -1410,6 +1434,126 @@ fn layout_radical(
     out
 }
 
+/// MathML Core §3.4.2.2: non-stretching children determine the common
+/// target. If every child stretches, first measure them at target zero.
+fn layout_arrow_stack(
+    children: [Option<&Node>; 3],
+    accentunder: bool,
+    accent: bool,
+    font: &FontFace<'_>,
+    ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
+) -> LayoutBox {
+    let base = children[0].expect("a script stack always has a base");
+    let script_ctx = |accent: bool, is_sub: bool| {
+        if accent {
+            ctx.with_script_level(font, ctx.script_level, ctx.cramped || is_sub)
+        } else {
+            ctx.for_script(font, is_sub)
+        }
+    };
+    let under_ctx = script_ctx(accentunder, true);
+    let over_ctx = script_ctx(accent, false);
+    let contexts = [ctx, &under_ctx, &over_ctx];
+    let stretch = children.map(|node| {
+        node.and_then(Node::horizontal_arrow).is_some_and(|op| {
+            op.stretchy.unwrap_or_else(|| {
+                mathml_op_dict(&op.text, op.form.unwrap_or(OperatorForm::Infix)).stretchy
+            })
+        })
+    });
+    let all_stretch = (0..3).all(|i| children[i].is_none() || stretch[i]);
+    let mut boxes = [None, None, None];
+    let mut target = 0.0_f32;
+    for i in 0..3 {
+        let Some(node) = children[i] else { continue };
+        if !stretch[i] {
+            let measured = layout_node(node, font, contexts[i], diags);
+            target = target.max(measured.width);
+            boxes[i] = Some(measured);
+        } else if all_stretch {
+            // Discard provisional diagnostics. The final pass reports them once.
+            let measured =
+                layout_node_with_target(node, font, contexts[i], &mut Vec::new(), Some(0.0));
+            target = target.max(measured.width);
+        }
+    }
+    for i in 0..3 {
+        if stretch[i] {
+            boxes[i] = children[i]
+                .map(|node| layout_node_with_target(node, font, contexts[i], diags, Some(target)));
+        }
+    }
+
+    let [base_box, under_box, over_box] = boxes;
+    let base_box = base_box.expect("a script stack always has a base");
+    let large = embellished_operator_with_ctx(base, font, ctx).is_some_and(|(op, _)| {
+        op.largeop.unwrap_or_else(|| {
+            mathml_op_dict(&op.text, op.form.unwrap_or(OperatorForm::Infix)).largeop
+        })
+    });
+    let ic = if large {
+        base_box.italic_correction * 0.5
+    } else {
+        0.0
+    };
+    let half = base_box.width * 0.5;
+    let mut left = half;
+    let mut right = half;
+    for (child, offset) in [(&under_box, -ic), (&over_box, ic)] {
+        if let Some(b) = child {
+            left = left.max(b.width * 0.5 - offset);
+            right = right.max(b.width * 0.5 + offset);
+        }
+    }
+    let c = font.constants();
+    let size = ctx.font_size;
+    let mut out = LayoutBox::empty();
+    let ascent = base_box.ascent;
+    let descent = base_box.descent;
+    out.push_box(left - half, 0.0, base_box);
+    if let Some(ob) = over_box {
+        let shift = if large {
+            (c.upper_limit_baseline_rise_min * size).max(c.upper_limit_gap_min * size + ob.descent)
+        } else if stretch[0] {
+            (c.stretch_stack_top_shift_up * size)
+                .max(c.stretch_stack_gap_below_min * size + ob.descent)
+        } else {
+            let gap = if accent {
+                (c.accent_base_height * size - ascent).max(0.0)
+            } else {
+                c.overbar_vertical_gap * size
+            };
+            gap + ob.descent
+        };
+        out.push_box(left + ic - ob.width * 0.5, -(ascent + shift), ob);
+        if !large && !stretch[0] {
+            out.ascent += c.overbar_extra_ascender * size;
+        }
+    }
+    if let Some(ub) = under_box {
+        let shift = if large {
+            (c.lower_limit_baseline_drop_min * size).max(c.lower_limit_gap_min * size + ub.ascent)
+        } else if stretch[0] {
+            (c.stretch_stack_bottom_shift_down * size)
+                .max(c.stretch_stack_gap_above_min * size + ub.ascent)
+        } else {
+            let gap = if accentunder {
+                0.0
+            } else {
+                c.underbar_vertical_gap * size
+            };
+            gap + ub.ascent
+        };
+        out.push_box(left - ic - ub.width * 0.5, descent + shift, ub);
+        if !large && !stretch[0] {
+            out.descent += c.underbar_extra_descender * size;
+        }
+    }
+    out.width = left + right;
+    out
+}
+
 fn layout_scripts(
     base: &Node,
     sub: Option<&Node>,
@@ -1421,15 +1565,23 @@ fn layout_scripts(
     ctx: &LayoutContext,
     diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
-    let base_box = layout_node(base, font, ctx, diags);
     let use_above_below = match limits {
         LimitsMode::AboveBelow => true,
         LimitsMode::Side => false,
-        LimitsMode::Movable => {
-            ctx.display_style == DisplayStyle::Display && ctx.script_level == 0
-        }
+        LimitsMode::Movable => ctx.display_style == DisplayStyle::Display && ctx.script_level == 0,
     };
 
+    if use_above_below && ctx.input_kind == InputKind::MathMl {
+        let children = [Some(base), sub, sup];
+        if children
+            .iter()
+            .flatten()
+            .any(|n| n.horizontal_arrow().is_some())
+        {
+            return layout_arrow_stack(children, accentunder, accent, font, ctx, diags);
+        }
+    }
+    let base_box = layout_node(base, font, ctx, diags);
     let c = font.constants();
     let size = ctx.font_size;
 
@@ -1881,6 +2033,14 @@ fn layout_horizontal_stretchy(
 
     let size = ctx.font_size;
     let target_em = target_width / size;
+
+    // MathML Core tests the original advance before the MATH variants.
+    // The first variant's advanceMeasurement can be smaller than that advance.
+    if ctx.input_kind == InputKind::MathMl
+        && font.glyph_metrics(base_gid, size).advance >= target_width
+    {
+        return single_glyph_box(base_gid, font, ctx);
+    }
 
     // 1. Try precomposed horizontal variants.
     let variants = font.horizontal_variants(base_gid);
