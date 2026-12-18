@@ -2,7 +2,7 @@ use ttf_parser::GlyphId;
 
 use crate::display::{DisplayItem, DisplayList, InkBounds, Metrics, PositionedGlyph};
 use crate::error::{Diagnostic, Error};
-use crate::font::{FontFace, FontId};
+use crate::font::{AssemblyPart, FontFace, FontId};
 use crate::ir::{
     AccentKind, ColumnAlign, DisplayStyle, EncloseNotation, Formula, InputKind, Length, LimitsMode,
     MathVariant, Node, OperatorForm, OperatorNode, PaddedDim, RowAlign, ScriptLevelChange,
@@ -1658,7 +1658,7 @@ fn layout_vertical_stretchy(
     // 2. Try vertical multi-part glyph assembly.
     if let Some(asm) = font.vertical_assembly(base_gid) {
         if !asm.parts.is_empty() {
-            return build_vertical_assembly(&asm, target_em, axis, font, ctx);
+            return build_vertical_assembly(&asm, target_em, axis, font, ctx, diags);
         }
     }
 
@@ -1692,14 +1692,25 @@ fn centered_single_glyph(
     b
 }
 
+fn connector_overlaps(prev: &AssemblyPart, next: &AssemblyPart, min_overlap: f32) -> (f32, f32) {
+    let end = prev.end_connector_length;
+    let start = next.start_connector_length;
+    // Some fonts (e.g. STIXTwoMath right arrow heads) declare a zero connector
+    // on one side. Use the non-zero side to keep the joint from gapping.
+    let max_conn = end.min(start);
+    let hi = if max_conn > 0.0 {
+        max_conn
+    } else {
+        min_overlap.min(end.max(start))
+    };
+    let lo = min_overlap.min(hi).max(0.0);
+    (lo, hi.max(lo))
+}
+
 /// Compute per-junction overlaps for a glyph assembly so each junction stays within
 /// `[min_overlap, min(prev.end_connector_length, next.start_connector_length)]`
 /// and distributes extra overlap evenly if the minimum-overlap assembly exceeds `target_em`.
-fn compute_assembly_overlaps(
-    parts: &[crate::font::AssemblyPart],
-    target_em: f32,
-    min_overlap: f32,
-) -> Vec<f32> {
+fn compute_assembly_overlaps(parts: &[AssemblyPart], target_em: f32, min_overlap: f32) -> Vec<f32> {
     if parts.len() <= 1 {
         return Vec::new();
     }
@@ -1709,19 +1720,7 @@ fn compute_assembly_overlaps(
     let mut sum_slack = 0.0_f32;
 
     for i in 0..parts.len() - 1 {
-        let end_c = parts[i].end_connector_length;
-        let start_c = parts[i + 1].start_connector_length;
-        let max_conn = end_c.min(start_c);
-        // Some fonts (e.g. STIXTwoMath right arrow head) declare 0 start_connector_length
-        // on an end piece while the adjacent extender has positive end_connector_length.
-        // Fall back to min_overlap capped by the non-zero side so the joint doesn't gap.
-        let eff_max = if max_conn > 0.0 {
-            max_conn
-        } else {
-            min_overlap.min(end_c.max(start_c))
-        };
-        let lo = min_overlap.min(eff_max).max(0.0);
-        let hi = eff_max.max(lo);
+        let (lo, hi) = connector_overlaps(&parts[i], &parts[i + 1], min_overlap);
         max_overlaps.push((lo, hi));
         sum_adv += parts[i + 1].full_advance;
         sum_min_ov += lo;
@@ -1742,7 +1741,7 @@ fn compute_assembly_overlaps(
         .collect()
 }
 
-fn assembly_span(parts: &[crate::font::AssemblyPart], overlaps: &[f32]) -> f32 {
+fn assembly_span(parts: &[AssemblyPart], overlaps: &[f32]) -> f32 {
     if parts.is_empty() {
         return 0.0;
     }
@@ -1757,31 +1756,66 @@ fn choose_assembly_parts(
     asm: &crate::font::GlyphAssembly,
     target_em: f32,
     min_overlap: f32,
-) -> (Vec<crate::font::AssemblyPart>, Vec<f32>) {
-    let has_extender = asm.parts.iter().any(|p| p.is_extender);
-    let mut repeat_count: usize = 0;
-    loop {
-        let mut seq = Vec::new();
-        for p in &asm.parts {
-            if p.is_extender {
-                for _ in 0..repeat_count {
-                    seq.push(*p);
-                }
-            } else {
-                seq.push(*p);
+    diags: &mut Vec<Diagnostic>,
+) -> (Vec<AssemblyPart>, Vec<f32>) {
+    // Bound total added glyphs even for recipes with multiple extenders.
+    const MAX_EXTRA_PARTS: usize = 4096;
+    let max_span = |parts: &[AssemblyPart]| {
+        parts.windows(2).fold(parts[0].full_advance, |span, pair| {
+            span + (pair[1].full_advance - connector_overlaps(&pair[0], &pair[1], min_overlap).0)
+        })
+    };
+
+    // Omitting extenders changes which connectors meet, so try it separately.
+    let mut parts: Vec<_> = asm
+        .parts
+        .iter()
+        .copied()
+        .filter(|p| !p.is_extender)
+        .collect();
+    let extenders = asm.parts.len() - parts.len();
+    if parts.is_empty() {
+        parts.push(asm.parts[0]);
+    }
+    if extenders > 0 && max_span(&parts) < target_em {
+        // After one copy, each repetition adds only extender-to-itself joints.
+        let remaining = target_em - max_span(&asm.parts);
+        let growth: f32 = asm
+            .parts
+            .iter()
+            .filter(|p| p.is_extender)
+            .map(|p| p.full_advance - connector_overlaps(p, p, min_overlap).0)
+            .sum();
+        let limit = MAX_EXTRA_PARTS / extenders;
+        let needed = if remaining <= 0.0 {
+            0
+        } else if growth > 0.0 {
+            (remaining / growth).ceil() as usize
+        } else {
+            diags.push(Diagnostic::approximate(
+                "glyph assembly cannot extend further",
+                None,
+            ));
+            0
+        };
+        if needed > limit {
+            diags.push(Diagnostic::approximate(
+                "glyph assembly reached the part limit",
+                None,
+            ));
+        }
+        let extra = needed.min(limit);
+        parts.clear();
+        parts.reserve(asm.parts.len() + extra * extenders);
+        for part in &asm.parts {
+            parts.push(*part);
+            if part.is_extender {
+                parts.resize(parts.len() + extra, *part);
             }
         }
-        if seq.is_empty() {
-            seq.push(asm.parts[0]);
-        }
-        let min_ovs = compute_assembly_overlaps(&seq, f32::INFINITY, min_overlap);
-        let max_h = assembly_span(&seq, &min_ovs);
-        if max_h >= target_em || !has_extender || repeat_count >= 32 {
-            let overlaps = compute_assembly_overlaps(&seq, target_em, min_overlap);
-            return (seq, overlaps);
-        }
-        repeat_count += 1;
     }
+    let overlaps = compute_assembly_overlaps(&parts, target_em, min_overlap);
+    (parts, overlaps)
 }
 
 fn build_vertical_assembly(
@@ -1790,9 +1824,10 @@ fn build_vertical_assembly(
     axis: f32,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
     let min_overlap = font.constants().min_connector_overlap;
-    let (chosen_parts, overlaps) = choose_assembly_parts(asm, target_em, min_overlap);
+    let (chosen_parts, overlaps) = choose_assembly_parts(asm, target_em, min_overlap, diags);
 
     let size = ctx.font_size;
     let total_h = assembly_span(&chosen_parts, &overlaps) * size;
@@ -1856,7 +1891,7 @@ fn layout_horizontal_stretchy(
     // 2. Try horizontal multi-part glyph assembly.
     if let Some(asm) = font.horizontal_assembly(base_gid) {
         if !asm.parts.is_empty() {
-            return build_horizontal_assembly(&asm, target_em, font, ctx);
+            return build_horizontal_assembly(&asm, target_em, font, ctx, diags);
         }
     }
 
@@ -1888,9 +1923,10 @@ fn build_horizontal_assembly(
     target_em: f32,
     font: &FontFace<'_>,
     ctx: &LayoutContext,
+    diags: &mut Vec<Diagnostic>,
 ) -> LayoutBox {
     let min_overlap = font.constants().min_connector_overlap;
-    let (chosen_parts, overlaps) = choose_assembly_parts(asm, target_em, min_overlap);
+    let (chosen_parts, overlaps) = choose_assembly_parts(asm, target_em, min_overlap, diags);
     let size = ctx.font_size;
 
     let mut cur_x = 0.0_f32;

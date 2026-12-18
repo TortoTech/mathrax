@@ -103,18 +103,19 @@ fn wide_accents_stretch_for_wider_bases_both_fonts() {
 
 #[test]
 fn arrow_accents_stretch_and_clear_the_base_both_fonts() {
+    const LONG: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ";
     for (name, font) in both_fonts() {
-        for command in [
-            "overleftarrow",
-            "overrightarrow",
-            "overleftrightarrow",
-            "underleftarrow",
-            "underrightarrow",
-            "underleftrightarrow",
+        for (command, symbol) in [
+            ("overleftarrow", '←'),
+            ("overrightarrow", '→'),
+            ("overleftrightarrow", '↔'),
+            ("underleftarrow", '←'),
+            ("underrightarrow", '→'),
+            ("underleftrightarrow", '↔'),
         ] {
             let under = command.starts_with("under");
             let mut previous_width = 0.0;
-            for base in ["CD", "ABCD"] {
+            for base in ["CD", "ABCD", LONG] {
                 let tex = format!(r"\{command}{{{base}}}");
                 let plain = render(MathInput::Latex(base), &font, &opts()).unwrap();
                 let result = render(MathInput::Latex(&tex), &font, &opts()).unwrap();
@@ -122,12 +123,14 @@ fn arrow_accents_stretch_and_clear_the_base_both_fonts() {
 
                 // A wide arrow can consist of several glyphs with a shared baseline.
                 let mut arrow = mathrax::InkBounds::empty();
+                let mut parts = Vec::new();
                 for item in &result.items {
                     if let DisplayItem::GlyphRun {
                         glyphs, font_size, ..
                     } = item
                     {
                         for g in glyphs.iter().filter(|g| g.y.abs() > 0.01) {
+                            parts.push(g.glyph_id);
                             let m = font.glyph_metrics(ttf_parser::GlyphId(g.glyph_id), *font_size);
                             arrow.include_rect(
                                 g.x + m.x_min,
@@ -140,6 +143,24 @@ fn arrow_accents_stretch_and_clear_the_base_both_fonts() {
                 }
                 assert!(arrow.width() > previous_width, "{name} {tex}");
                 previous_width = arrow.width();
+                if base == LONG {
+                    // Allow for side bearings, but require the full span even beyond 32 extenders.
+                    assert!(
+                        (arrow.width() - plain.metrics.advance_width).abs()
+                            < 0.3 * opts().font_size,
+                        "{name} {command}: arrow {}, base {}",
+                        arrow.width(),
+                        plain.metrics.advance_width
+                    );
+                    // The ends of the font's assembly determine the arrow direction.
+                    let recipe = font
+                        .horizontal_assembly(font.glyph_index(symbol).unwrap())
+                        .unwrap();
+                    let first = recipe.parts.first().unwrap().glyph.0;
+                    let last = recipe.parts.last().unwrap().glyph.0;
+                    assert_eq!(parts.first(), Some(&first), "{name} {command} left end");
+                    assert_eq!(parts.last(), Some(&last), "{name} {command} right end");
+                }
                 if under {
                     assert!(
                         result.metrics.descent > plain.metrics.descent,
@@ -153,6 +174,28 @@ fn arrow_accents_stretch_and_clear_the_base_both_fonts() {
             }
         }
     }
+}
+
+#[test]
+fn oversized_arrow_reports_approximation_without_unbounded_expansion() {
+    let font = FontFace::default_math().unwrap();
+    let tex = r"\overrightarrow{\hspace{1000000em}}";
+    let result = render(MathInput::Latex(tex), &font, &opts()).unwrap();
+    assert!(result.diagnostics.iter().any(|d| {
+        d.level == mathrax::DiagnosticLevel::Approximate && d.message.contains("assembly")
+    }));
+    let glyph_count: usize = result
+        .items
+        .iter()
+        .map(|item| match item {
+            DisplayItem::GlyphRun { glyphs, .. } => glyphs.len(),
+            _ => 0,
+        })
+        .sum();
+    let recipe = font
+        .horizontal_assembly(font.glyph_index('→').unwrap())
+        .unwrap();
+    assert_eq!(glyph_count, recipe.parts.len() + 4096);
 }
 
 #[test]
