@@ -24,6 +24,10 @@ MathRax is an open-source mathematical processing and typesetting library writte
 
 ## 🚀 Quick Start
 
+```sh
+cargo add mathrax@0.2
+```
+
 MathRax supports both one-shot rendering and a two-stage `parse` → `layout` pipeline so host applications can cache parsed formulas and re-layout them at different sizes or fonts:
 
 ```rust

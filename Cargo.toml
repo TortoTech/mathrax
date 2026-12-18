@@ -1,6 +1,6 @@
 [package]
 name = "mathrax"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "A native Rust mathematical processing and OpenType MATH typesetting engine"
 license = "MIT"
@@ -9,7 +9,8 @@ homepage = "https://tortotech.github.io/mathrax/"
 repository = "https://github.com/TortoTech/mathrax"
 keywords = ["math", "mathml", "latex", "opentype", "svg"]
 categories = ["rendering", "text-processing", "graphics"]
-exclude = ["docs/", "tools/", "tests/fixtures/fonts/"]
+# The compatibility generator and integration tests use repository-only font fixtures.
+exclude = ["docs/", "tools/", "tests/", "examples/gen_compat.rs"]
 
 [features]
 default = ["mathml", "latex", "svg", "bundled-font"]
