@@ -13,7 +13,7 @@ This page summarizes how MathRax compares against established third-party math r
 | **MathRax** | `v0.1.1` | Subject under test | Default: `NewCMMath-Book.otf` (switchable to `STIXTwoMath.otf`) → `DisplayList` → SVG |
 | **MathJax** | `v4.1.3` | Visual reference (MathML + LaTeX) | Default `mathjax-newcm` Node SVG (`fontCache: "none"`) |
 
-## Summary (28 Visual Cases)
+## Summary (30 Visual Cases)
 
 | Case | Format | Display | MathRax (NewCM) | MathJax v4.1.3 |
 |---|---|---|---|---|
@@ -39,6 +39,8 @@ This page summarizes how MathRax compares against established third-party math r
 | `styles_variants_mathml` | mathml | inline | ✅ SVG (w=164.8) | ✅ SVG |
 | `accents_bars_latex` | latex | display | ✅ SVG (w=176.5) | ✅ SVG |
 | `accents_bars_mathml` | mathml | display | ✅ SVG (w=176.5) | ✅ SVG |
+| `overarrow_accents_latex` | latex | display | ✅ SVG (w=205.2) | ✅ SVG |
+| `underarrow_accents_latex` | latex | display | ✅ SVG (w=205.2) | ✅ SVG |
 | `wide_accents_arrows_latex` | latex | display | ✅ SVG (w=180.9) | ✅ SVG |
 | `wide_accents_arrows_mathml` | mathml | display | ✅ SVG (w=180.9) | ✅ SVG |
 | `cases_binom_latex` | latex | display | ✅ SVG (w=292.7) | ✅ SVG |

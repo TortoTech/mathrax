@@ -164,6 +164,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_arrow_accent(
+        &mut self,
+        depth: usize,
+        span: Option<Span>,
+        kind: AccentKind,
+    ) -> Result<Node, Error> {
+        Ok(Node::Accent {
+            paint: VisualPaint::default(),
+            base: Box::new(self.parse_arg(depth + 1)?),
+            kind,
+            stretchy: true,
+            span,
+        })
+    }
+
     fn parse_arg(&mut self, depth: usize) -> Result<Node, Error> {
         self.skip_ws();
         let start = self.pos;
@@ -615,6 +630,24 @@ impl<'a> Parser<'a> {
                     stretchy: false,
                     span,
                 })
+            }
+            "overleftarrow" => {
+                self.parse_arrow_accent(depth, span, AccentKind::Glyph('\u{2190}'))
+            }
+            "overrightarrow" => {
+                self.parse_arrow_accent(depth, span, AccentKind::Glyph('\u{2192}'))
+            }
+            "overleftrightarrow" => {
+                self.parse_arrow_accent(depth, span, AccentKind::Glyph('\u{2194}'))
+            }
+            "underleftarrow" => {
+                self.parse_arrow_accent(depth, span, AccentKind::UnderGlyph('\u{2190}'))
+            }
+            "underrightarrow" => {
+                self.parse_arrow_accent(depth, span, AccentKind::UnderGlyph('\u{2192}'))
+            }
+            "underleftrightarrow" => {
+                self.parse_arrow_accent(depth, span, AccentKind::UnderGlyph('\u{2194}'))
             }
             "overline" => {
                 let base = self.parse_arg(depth + 1)?;

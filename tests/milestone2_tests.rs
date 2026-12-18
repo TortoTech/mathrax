@@ -102,6 +102,60 @@ fn wide_accents_stretch_for_wider_bases_both_fonts() {
 }
 
 #[test]
+fn arrow_accents_stretch_and_clear_the_base_both_fonts() {
+    for (name, font) in both_fonts() {
+        for command in [
+            "overleftarrow",
+            "overrightarrow",
+            "overleftrightarrow",
+            "underleftarrow",
+            "underrightarrow",
+            "underleftrightarrow",
+        ] {
+            let under = command.starts_with("under");
+            let mut previous_width = 0.0;
+            for base in ["CD", "ABCD"] {
+                let tex = format!(r"\{command}{{{base}}}");
+                let plain = render(MathInput::Latex(base), &font, &opts()).unwrap();
+                let result = render(MathInput::Latex(&tex), &font, &opts()).unwrap();
+                assert!(result.diagnostics.is_empty(), "{name} {tex}");
+
+                // A wide arrow can consist of several glyphs with a shared baseline.
+                let mut arrow = mathrax::InkBounds::empty();
+                for item in &result.items {
+                    if let DisplayItem::GlyphRun {
+                        glyphs, font_size, ..
+                    } = item
+                    {
+                        for g in glyphs.iter().filter(|g| g.y.abs() > 0.01) {
+                            let m = font.glyph_metrics(ttf_parser::GlyphId(g.glyph_id), *font_size);
+                            arrow.include_rect(
+                                g.x + m.x_min,
+                                g.y - m.ascent,
+                                g.x + m.x_max,
+                                g.y + m.descent,
+                            );
+                        }
+                    }
+                }
+                assert!(arrow.width() > previous_width, "{name} {tex}");
+                previous_width = arrow.width();
+                if under {
+                    assert!(
+                        result.metrics.descent > plain.metrics.descent,
+                        "{name} {tex}"
+                    );
+                    assert!(arrow.min_y > plain.ink_bounds.max_y, "{name} {tex}");
+                } else {
+                    assert!(result.metrics.ascent > plain.metrics.ascent, "{name} {tex}");
+                    assert!(arrow.max_y < plain.ink_bounds.min_y, "{name} {tex}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn stretchy_arrows_expand_for_longer_labels_both_fonts() {
     for (name, font) in both_fonts() {
         let short =
